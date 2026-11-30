@@ -129,8 +129,10 @@ describe('work item status checker', () => {
         ok: true,
         stdout: JSON.stringify({ fields: { 'System.State': 'Done' } })
       })
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('', { status: 401 }))
     const checker = createWorkItemStatusChecker({
       runCommand,
+      fetch: fetchMock as unknown as typeof fetch,
       env: {},
       platform: 'linux'
     })
@@ -147,6 +149,150 @@ describe('work item status checker', () => {
         '123',
         '--org',
         'https://dev.azure.com/contoso',
+        '--output',
+        'json'
+      ],
+      { shell: false }
+    )
+  })
+
+  it('discovers the ADO org tenant on 401/203, caches it, and treats Resolved category as completed', async () => {
+    let clock = 1_000_000
+    const runCommand = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: JSON.stringify({
+          accessToken: 'wrong-tenant-token',
+          tenant: 'tenant-a',
+          expires_on: 2_000
+        })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: JSON.stringify({
+          accessToken: 'ado-tenant-token',
+          tenant: 'tenant-b',
+          expires_on: 2_000
+        })
+      })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('', {
+          status: 401,
+          headers: { 'x-vss-resourcetenant': 'tenant-b' }
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ fields: { 'System.State': 'Resolved', 'System.WorkItemType': 'Bug' } })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          value: [
+            { name: 'New', category: 'Proposed' },
+            { name: 'Active', category: 'InProgress' },
+            { name: 'Resolved', category: 'Resolved' },
+            { name: 'Closed', category: 'Completed' }
+          ]
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ fields: { 'System.State': 'Active', 'System.WorkItemType': 'Bug' } })
+      )
+
+    const checker = createWorkItemStatusChecker({
+      runCommand,
+      fetch: fetchMock as unknown as typeof fetch,
+      env: {},
+      now: () => clock,
+      platform: 'win32'
+    })
+
+    expect(await checker.isCompleted(adoItem)).toBe(true)
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'az',
+      [
+        'account',
+        'get-access-token',
+        '--resource',
+        '499b84ac-1321-427f-aa17-267ca6975798',
+        '--tenant',
+        'tenant-b',
+        '--output',
+        'json'
+      ],
+      { shell: true }
+    )
+    expect(fetchMock.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-TFS-FedAuthRedirect': 'Suppress',
+          Authorization: 'Bearer wrong-tenant-token'
+        })
+      })
+    )
+    expect(fetchMock.mock.calls[1][1]).toEqual(
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-TFS-FedAuthRedirect': 'Suppress',
+          Authorization: 'Bearer ado-tenant-token'
+        })
+      })
+    )
+
+    // Subsequent check reuses the cached org tenant and token directly without 401 or az call.
+    clock += 10_000
+    expect(await checker.isCompleted(adoItem)).toBe(false)
+    expect(runCommand).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('probes ADO for the org tenant when default az token fails and handles 203 HTML responses', async () => {
+    const runCommand = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, stdout: '' })
+      .mockResolvedValueOnce({
+        ok: true,
+        stdout: JSON.stringify({ accessToken: 'tenant-token', expires_on: 2_000 })
+      })
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('<html>Sign In</html>', {
+          status: 203,
+          headers: {
+            'www-authenticate':
+              'Bearer authorization_uri=https://login.microsoftonline.com/tenant-c, Basic'
+          }
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ fields: { 'System.State': 'Resolved', 'System.WorkItemType': 'Bug' } })
+      )
+      .mockResolvedValueOnce(new Response('<html>Sign In</html>', { status: 203 }))
+
+    const checker = createWorkItemStatusChecker({
+      runCommand,
+      fetch: fetchMock as unknown as typeof fetch,
+      env: {},
+      now: () => 1_000_000,
+      platform: 'linux'
+    })
+
+    // Falls back to state name matching when /states returns 203 instead of JSON.
+    expect(await checker.isCompleted(adoItem)).toBe(true)
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'az',
+      [
+        'account',
+        'get-access-token',
+        '--resource',
+        '499b84ac-1321-427f-aa17-267ca6975798',
+        '--tenant',
+        'tenant-c',
         '--output',
         'json'
       ],

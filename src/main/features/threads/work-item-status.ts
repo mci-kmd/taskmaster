@@ -7,8 +7,13 @@ const ADO_RESOURCE_ID = '499b84ac-1321-427f-aa17-267ca6975798'
 const ADO_TOKEN_BUFFER_MS = 60_000
 const ADO_TOKEN_FALLBACK_TTL_MS = 5 * 60_000
 const ADO_STATES_CACHE_TTL_MS = 60 * 60_000
-const COMPLETED_ADO_STATES = new Set(['closed', 'done', 'completed'])
+const COMPLETED_ADO_CATEGORIES = new Set(['resolved', 'completed', 'removed'])
+const COMPLETED_ADO_STATES = new Set(['resolved', 'closed', 'done', 'completed', 'removed'])
 const SAFE_ADO_ORG_PATTERN = /^[A-Za-z0-9._-]+$/u
+const SAFE_ADO_TENANT_PATTERN = /^[A-Za-z0-9.-]+$/u
+const IGNORED_ADO_TENANTS = new Set(['common', 'organizations', 'consumers'])
+const WWW_AUTH_TENANT_PATTERN =
+  /authorization_uri=https:\/\/login\.(?:microsoftonline|windows)\.(?:com|net|us|cn)\/([A-Za-z0-9.-]+)/iu
 
 export type CommandOutput = {
   ok: boolean
@@ -91,6 +96,30 @@ function isCompletedAdoStateName(state: string): boolean {
   return COMPLETED_ADO_STATES.has(state.trim().toLowerCase())
 }
 
+function normalizeAdoTenantId(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? ''
+  if (!trimmed || !SAFE_ADO_TENANT_PATTERN.test(trimmed)) return null
+  if (IGNORED_ADO_TENANTS.has(trimmed.toLowerCase())) return null
+  return trimmed
+}
+
+function extractAdoTenantId(headers: Headers): string | null {
+  const resourceTenant = normalizeAdoTenantId(headers.get('x-vss-resourcetenant'))
+  if (resourceTenant) return resourceTenant
+  const wwwAuth = headers.get('www-authenticate')
+  if (!wwwAuth) return null
+  const match = WWW_AUTH_TENANT_PATTERN.exec(wwwAuth)
+  return normalizeAdoTenantId(match?.[1])
+}
+
+function adoRequestHeaders(authHeader?: string): Record<string, string> {
+  return {
+    Accept: 'application/json',
+    'X-TFS-FedAuthRedirect': 'Suppress',
+    ...(authHeader ? { Authorization: authHeader } : {})
+  }
+}
+
 function parseAdoTokenExpiry(body: Record<string, unknown>, nowMs: number): number {
   const epochSeconds = Number(body.expires_on)
   if (Number.isFinite(epochSeconds) && epochSeconds > 0) return epochSeconds * 1000
@@ -111,11 +140,19 @@ export function createWorkItemStatusChecker(dependencies: WorkItemStatusDependen
   const now = dependencies.now ?? Date.now
   const platform = dependencies.platform ?? process.platform
 
-  let cachedAdoToken: { token: string; expiresAtMs: number } | null = null
+  const adoTokenCache = new Map<
+    string,
+    { token: string; expiresAtMs: number; tenantId: string | null }
+  >()
+  const adoOrgTenantCache = new Map<string, string>()
   const adoStateCategoriesCache = new Map<
     string,
     { expiresAtMs: number; categories: Map<string, string> }
   >()
+
+  type AdoAuthResult =
+    | { ok: true; header: string; fromCliToken: boolean; tenantId: string | null }
+    | { ok: false; cliNotFound: boolean }
 
   async function checkGitHub(item: ThreadWorkItem): Promise<boolean | null> {
     const endpoint = `repos/${item.container}/issues/${item.number}`
@@ -142,37 +179,59 @@ export function createWorkItemStatusChecker(dependencies: WorkItemStatusDependen
     }
   }
 
-  async function getAdoAuthHeader(forceRefresh = false): Promise<{
-    header: string
-    fromCliToken: boolean
-  } | null> {
+  async function getAdoAuthHeader(
+    options: { tenantId?: string; forceRefresh?: boolean } = {}
+  ): Promise<AdoAuthResult> {
     const pat = env.AZURE_DEVOPS_EXT_PAT || env.ADO_PAT
     if (pat) {
       return {
+        ok: true,
         header: `Basic ${Buffer.from(`:${pat}`).toString('base64')}`,
-        fromCliToken: false
+        fromCliToken: false,
+        tenantId: null
       }
     }
-    if (
-      !forceRefresh &&
-      cachedAdoToken &&
-      now() < cachedAdoToken.expiresAtMs - ADO_TOKEN_BUFFER_MS
-    ) {
-      return { header: `Bearer ${cachedAdoToken.token}`, fromCliToken: true }
+    const requestedTenant = normalizeAdoTenantId(options.tenantId)
+    const cacheKey = requestedTenant?.toLowerCase() ?? ''
+    if (!options.forceRefresh) {
+      const cached = adoTokenCache.get(cacheKey)
+      if (cached && now() < cached.expiresAtMs - ADO_TOKEN_BUFFER_MS) {
+        return {
+          ok: true,
+          header: `Bearer ${cached.token}`,
+          fromCliToken: true,
+          tenantId: cached.tenantId
+        }
+      }
+    } else {
+      adoTokenCache.delete(cacheKey)
     }
-    const cli = await runCommand(
-      'az',
-      ['account', 'get-access-token', '--resource', ADO_RESOURCE_ID, '--output', 'json'],
-      { shell: platform === 'win32' }
-    )
-    if (!cli.ok) return null
+    const args = ['account', 'get-access-token', '--resource', ADO_RESOURCE_ID]
+    if (requestedTenant) args.push('--tenant', requestedTenant)
+    args.push('--output', 'json')
+    const cli = await runCommand('az', args, { shell: platform === 'win32' })
+    if (!cli.ok) return { ok: false, cliNotFound: cli.errorCode === 'ENOENT' }
     const parsed = parseJson(cli.stdout)
-    if (!parsed || typeof parsed !== 'object') return null
+    if (!parsed || typeof parsed !== 'object') return { ok: false, cliNotFound: false }
     const record = parsed as Record<string, unknown>
     const token = typeof record.accessToken === 'string' ? record.accessToken.trim() : ''
-    if (!token) return null
-    cachedAdoToken = { token, expiresAtMs: parseAdoTokenExpiry(record, now()) }
-    return { header: `Bearer ${token}`, fromCliToken: true }
+    if (!token) return { ok: false, cliNotFound: false }
+    const resolvedTenant =
+      requestedTenant ??
+      (typeof record.tenant === 'string' ? normalizeAdoTenantId(record.tenant) : null)
+    const entry = {
+      token,
+      expiresAtMs: parseAdoTokenExpiry(record, now()),
+      tenantId: resolvedTenant
+    }
+    adoTokenCache.set(cacheKey, entry)
+    if (resolvedTenant) adoTokenCache.set(resolvedTenant.toLowerCase(), entry)
+    return {
+      ok: true,
+      header: `Bearer ${token}`,
+      fromCliToken: true,
+      tenantId: resolvedTenant
+    }
   }
 
   async function getAdoStateCategories(
@@ -190,10 +249,10 @@ export function createWorkItemStatusChecker(dependencies: WorkItemStatusDependen
         `${encodeURIComponent(project)}/_apis/wit/workitemtypes/` +
         `${encodeURIComponent(workItemType)}/states?api-version=7.1`
       const response = await fetchImpl(url, {
-        headers: { Authorization: authHeader, Accept: 'application/json' },
+        headers: adoRequestHeaders(authHeader),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
       })
-      if (!response.ok) return null
+      if (!response.ok || response.status === 203) return null
       const body = (await response.json()) as { value?: unknown }
       if (!Array.isArray(body?.value)) return null
       const categories = new Map<string, string>()
@@ -220,32 +279,60 @@ export function createWorkItemStatusChecker(dependencies: WorkItemStatusDependen
     if (slash <= 0 || slash === item.container.length - 1) return null
     const organization = item.container.slice(0, slash)
     const project = item.container.slice(slash + 1)
+    const orgKey = organization.toLowerCase()
+    const workItemUrl =
+      `https://dev.azure.com/${encodeURIComponent(organization)}/` +
+      `${encodeURIComponent(project)}/_apis/wit/workitems/${item.number}` +
+      '?fields=System.State,System.WorkItemType&api-version=7.1'
 
-    let auth = await getAdoAuthHeader()
-    if (auth) {
-      const workItemUrl =
-        `https://dev.azure.com/${encodeURIComponent(organization)}/` +
-        `${encodeURIComponent(project)}/_apis/wit/workitems/${item.number}` +
-        '?fields=System.State,System.WorkItemType&api-version=7.1'
+    const knownTenantId = adoOrgTenantCache.get(orgKey)
+    let auth = await getAdoAuthHeader({ tenantId: knownTenantId })
+
+    // If default az token lookup failed without a known tenant, probe ADO for the org's tenant.
+    if (!auth.ok && !auth.cliNotFound && !knownTenantId) {
       try {
-        let response = await fetchImpl(workItemUrl, {
-          headers: { Authorization: auth.header, Accept: 'application/json' },
+        const probe = await fetchImpl(workItemUrl, {
+          headers: adoRequestHeaders(),
           signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
         })
-        if (response.status === 401 && auth.fromCliToken) {
-          cachedAdoToken = null
-          auth = await getAdoAuthHeader(true)
-          if (auth) {
+        const discoveredTenant = extractAdoTenantId(probe.headers)
+        if (discoveredTenant) {
+          adoOrgTenantCache.set(orgKey, discoveredTenant)
+          auth = await getAdoAuthHeader({ tenantId: discoveredTenant })
+        }
+      } catch {
+        // Fall through to az boards CLI fallback.
+      }
+    }
+
+    if (auth.ok) {
+      try {
+        let response = await fetchImpl(workItemUrl, {
+          headers: adoRequestHeaders(auth.header),
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+        })
+        if ((response.status === 401 || response.status === 203) && auth.fromCliToken) {
+          const resourceTenant = extractAdoTenantId(response.headers)
+          if (resourceTenant) adoOrgTenantCache.set(orgKey, resourceTenant)
+          const retryTenant = resourceTenant ?? knownTenantId
+          const sameTenant =
+            (retryTenant?.toLowerCase() ?? '') === (auth.tenantId?.toLowerCase() ?? '')
+          const retryAuth = await getAdoAuthHeader({
+            tenantId: retryTenant,
+            forceRefresh: sameTenant
+          })
+          if (retryAuth.ok) {
+            auth = retryAuth
             response = await fetchImpl(workItemUrl, {
-              headers: { Authorization: auth.header, Accept: 'application/json' },
+              headers: adoRequestHeaders(auth.header),
               signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
             })
           }
         }
-        if (response.ok) {
+        if (response.ok && response.status !== 203) {
           const parsed = parseAdoWorkItemFields(await response.json())
           if (!parsed) return null
-          if (parsed.workItemType && auth) {
+          if (parsed.workItemType) {
             const categories = await getAdoStateCategories(
               organization,
               project,
@@ -253,17 +340,21 @@ export function createWorkItemStatusChecker(dependencies: WorkItemStatusDependen
               auth.header
             )
             const category = categories?.get(parsed.state.toLowerCase())
-            if (category) return category === 'completed'
+            if (category) return COMPLETED_ADO_CATEGORIES.has(category)
           }
           return isCompletedAdoStateName(parsed.state)
         }
-        return null
+        if (response.status !== 401 && response.status !== 203) {
+          return null
+        }
       } catch {
         return null
       }
     }
 
     // Fallback for users signed into the az devops extension without an Entra ID token.
+    if (auth.ok && !auth.fromCliToken) return null
+    if (!auth.ok && auth.cliNotFound) return null
     if (!SAFE_ADO_ORG_PATTERN.test(organization)) return null
     const cli = await runCommand(
       'az',
