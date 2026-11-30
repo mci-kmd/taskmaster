@@ -19,7 +19,6 @@ import type {
   CopilotSessionSnapshot,
   CopilotStartResult,
   RepositorySnapshot,
-  ThreadCommitPhase,
   ThreadSetup,
   ThreadSnapshot
 } from '../../../shared/app-types'
@@ -50,6 +49,16 @@ import {
   WorkingIndicator
 } from './copilot/ConversationStates'
 import { registerComposer, useSessionDraft } from './copilot/session-drafts'
+import {
+  cancelCommitQueued,
+  clearCommitError,
+  enqueueCommitMessage,
+  flushCommitQueue,
+  registerCommitViewHandlers,
+  startThreadCommit,
+  updateThreadCommitPhase,
+  useThreadCommitQueue
+} from './copilot/commit-queue'
 import {
   expandPastedText,
   hasAttachmentMarker,
@@ -408,23 +417,29 @@ function SessionView({
     ? (draft.agentMode ?? session?.agentMode ?? 'interactive')
     : 'interactive'
   const [ownBusy, setBusy] = useState<string | null>(null)
+  const commitQueue = useThreadCommitQueue(isAside ? null : thread.id)
+  const activeCommit = commitQueue.active
   // A commit or push started before this view opened (e.g. before switching threads away and
   // back) keeps blocking the session just like one started here.
-  const [commitPhase, setCommitPhase] = useState<ThreadCommitPhase | null>(null)
-  const resumedCommitPhase = commitPhase === null ? (thread.commitPhase ?? null) : null
-  const busy = ownBusy ?? (resumedCommitPhase ? 'commit' : null)
-  const resumedCommitRef = useRef(false)
+  const resumedCommitPhase = !isAside && !activeCommit ? (thread.commitPhase ?? null) : null
+  const shownPhase = activeCommit?.phase ?? resumedCommitPhase
+  const committing = shownPhase !== null
+  const busy = ownBusy ?? (commitQueue.flushing ? 'send' : committing ? 'commit' : null)
+  const committingRef = useRef(false)
+  committingRef.current = committing
+  const flushingRef = useRef(false)
+  flushingRef.current = commitQueue.flushing
   const showSetup = !isAside && Boolean(thread.pendingSetup && repository && onChangeSetup)
   // Keeps the panel's contents while it collapses away once the checkout is made.
   const [shownSetup, setShownSetup] = useState(thread.pendingSetup)
   if (thread.pendingSetup && thread.pendingSetup !== shownSetup) setShownSetup(thread.pendingSetup)
-  resumedCommitRef.current = resumedCommitPhase !== null
   const [delivery, setDelivery] = useState<CopilotSendDelivery>('steer')
   const [cancelling, setCancelling] = useState<string | null>(null)
   const busyRef = useRef(false)
   const [stopping, setStopping] = useState(false)
   const stoppingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
+  const localError = error ?? commitQueue.error
   const [atBottom, setAtBottom] = useState(true)
   const [following, setFollowing] = useState(true)
   const followOutput = useRef(true)
@@ -459,20 +474,33 @@ function SessionView({
     [updateSession]
   )
 
-  const run = useCallback(async (name: string, operation: () => Promise<void>): Promise<void> => {
-    if (busyRef.current || resumedCommitRef.current) return
-    busyRef.current = true
-    setBusy(name)
-    setError(null)
-    try {
-      await operation()
-    } catch (cause) {
-      if (mounted.current) setError(message(cause))
-    } finally {
-      busyRef.current = false
-      if (mounted.current) setBusy(null)
-    }
-  }, [])
+  const run = useCallback(
+    async (
+      name: string,
+      operation: () => Promise<void>,
+      options?: { allowDuringCommit?: boolean }
+    ): Promise<void> => {
+      if (
+        busyRef.current ||
+        flushingRef.current ||
+        (!options?.allowDuringCommit && committingRef.current)
+      )
+        return
+      busyRef.current = true
+      setBusy(name)
+      setError(null)
+      if (!isAside) clearCommitError(thread.id)
+      try {
+        await operation()
+      } catch (cause) {
+        if (mounted.current) setError(message(cause))
+      } finally {
+        busyRef.current = false
+        if (mounted.current) setBusy(null)
+      }
+    },
+    [isAside, thread.id]
+  )
 
   useEffect(() => {
     mounted.current = true
@@ -815,13 +843,17 @@ function SessionView({
   attachRef.current = attach
   useEffect(() => registerComposer(sessionKey, (added) => attachRef.current(added)), [sessionKey])
   const addFiles = (files: File[], replaceSelection = false): void => {
-    if (busyRef.current) {
+    if (busyRef.current || flushingRef.current) {
       setError('Wait for the current action to finish, then attach your files again.')
       return
     }
-    void run('attachments', async () => {
-      attach(await Promise.all(files.map(fileToAttachment)), replaceSelection)
-    })
+    void run(
+      'attachments',
+      async () => {
+        attach(await Promise.all(files.map(fileToAttachment)), replaceSelection)
+      },
+      { allowDuringCommit: true }
+    )
   }
   const running = session?.phase === 'running'
   // After its turn, Copilot may still have sub-agents working or shell commands it watches.
@@ -861,6 +893,8 @@ function SessionView({
   }
   // Messages sent while Copilot works steer the current turn or wait in the queue.
   const sendWhileRunning = running && !session?.pendingInteraction && !stopping
+  // Prompts entered while committing or pushing queue until the operation succeeds.
+  const queueingForCommit = committing && ready && !ownBusy && !commitQueue.flushing
   // A pending request can be skipped by replying from the composer instead.
   const replyTo = stopping ? undefined : session?.pendingInteraction
   const replying = Boolean(replyTo?.replyMode) && (replyTo?.replyMode === 'feedback' || running)
@@ -871,6 +905,20 @@ function SessionView({
       (!prompt.trim() && !attachments.length)
     )
       return
+    if (queueingForCommit) {
+      enqueueCommitMessage(thread.id, {
+        id: crypto.randomUUID(),
+        prompt,
+        attachments,
+        agentMode,
+        draftAgentMode: draft.agentMode,
+        skipAutoCompact: Boolean(autoCompactDue && skipAutoCompact),
+        text: prompt.trim() || attachments.map((item) => item.displayName).join(', ')
+      })
+      updateDraft(() => ({ prompt: '', attachments: [], agentMode: null, skipAutoCompact: false }))
+      promptRef.current?.focus()
+      return
+    }
     const sentDelivery = replying ? 'steer' : sendWhileRunning ? delivery : undefined
     const sentSkipAutoCompact = !replying && !sentDelivery && autoCompactDue && skipAutoCompact
     void run('send', async () => {
@@ -919,8 +967,10 @@ function SessionView({
     })
   }
   const cancelQueued = (queuedId: string): void => {
+    if (!isAside && cancelCommitQueued(thread.id, queuedId)) return
     setCancelling(queuedId)
     setError(null)
+    if (!isAside) clearCommitError(thread.id)
     void (async () => {
       try {
         const revision = sessionRevision.current
@@ -957,6 +1007,7 @@ function SessionView({
     stoppingRef.current = true
     setStopping(true)
     setError(null)
+    if (!isAside) clearCommitError(thread.id)
     try {
       if (!(await api.copilot.abort(sessionKey)))
         throw new Error('This session is no longer running.')
@@ -1002,7 +1053,6 @@ function SessionView({
   const usesGit = !isAside && thread.projectKind !== 'general'
   const idle = session?.phase === 'idle'
   const [workingTree, setWorkingTree] = useState<BranchStatusSnapshot | null>(null)
-  const commitActive = useRef(false)
   const workingTreeRevision = useRef(0)
   const refreshWorkingTree = useCallback(async (): Promise<void> => {
     const revision = ++workingTreeRevision.current
@@ -1013,6 +1063,32 @@ function SessionView({
       /* Without a status the commit button just stays hidden. */
     }
   }, [thread.id])
+  const refreshWorkingTreeRef = useRef(refreshWorkingTree)
+  refreshWorkingTreeRef.current = refreshWorkingTree
+  const updateSessionRef = useRef(updateSession)
+  updateSessionRef.current = updateSession
+  const jumpToLatestRef = useRef(jumpToLatest)
+  jumpToLatestRef.current = jumpToLatest
+  useEffect(() => {
+    if (isAside) return
+    return registerCommitViewHandlers(thread.id, {
+      onCommitSettled: (result) => {
+        if ((result.committed || result.pushed) && mounted.current) setWorkingTree(null)
+        void refreshWorkingTreeRef.current()
+      },
+      beforeFlushedSend: () => sessionRevision.current,
+      onFlushedSend: (result, revision) => {
+        if (!mounted.current) return
+        if (result.snapshot && revision === sessionRevision.current) {
+          updateSessionRef.current(result.snapshot)
+        }
+        if (result.ok) {
+          jumpToLatestRef.current()
+          promptRef.current?.focus()
+        }
+      }
+    })
+  }, [isAside, thread.id])
   // Re-check whenever a session connects (e.g. after a restart) or a turn ends, then keep it
   // fresh while idle.
   const connectedSessionId = idle ? (session?.sessionId ?? null) : null
@@ -1027,19 +1103,27 @@ function SessionView({
       window.removeEventListener('focus', onFocus)
     }
   }, [usesGit, idle, connectedSessionId, sharedCheckoutBusy, refreshWorkingTree])
-  useEffect(
-    () =>
-      api.appState.onCommitProgress(({ threadId, phase }) => {
-        if (threadId === thread.id && commitActive.current) setCommitPhase(phase)
-      }),
-    [thread.id]
-  )
-  // Once a resumed commit finishes, check what's left to commit or push.
-  const resumedCommit = resumedCommitPhase !== null
   useEffect(() => {
-    if (!resumedCommit) return
-    return () => void refreshWorkingTree()
-  }, [resumedCommit, refreshWorkingTree])
+    if (isAside || !thread.commitPhase) return
+    updateThreadCommitPhase(thread.id, thread.commitPhase)
+  }, [isAside, thread.id, thread.commitPhase])
+  useEffect(() => {
+    if (isAside) return
+    return api.appState.onCommitProgress(({ threadId, phase }) => {
+      if (threadId === thread.id) updateThreadCommitPhase(thread.id, phase)
+    })
+  }, [isAside, thread.id])
+  // Once a resumed commit finishes, check what's left to commit or push and flush any queued
+  // prompts.
+  const resumedCommit = resumedCommitPhase !== null
+  const wasResumedCommit = useRef(resumedCommit)
+  useEffect(() => {
+    const finished = wasResumedCommit.current && !resumedCommit && !activeCommit
+    wasResumedCommit.current = resumedCommit
+    if (!finished) return
+    void refreshWorkingTree()
+    if (!isAside) void flushCommitQueue(thread.id, api.copilot.send)
+  }, [resumedCommit, activeCommit, isAside, refreshWorkingTree, thread.id])
   // Commits to a protected primary branch are off; the thread moves to a worktree instead.
   const protectedPrimary = usesGit && thread.primaryBranchProtected
   const canCommit =
@@ -1069,19 +1153,17 @@ function SessionView({
   // Keeps the banner's text while it collapses after the drift is resolved.
   const shownDrift = useRef<string | null>(null)
   if (thread.checkoutDrift) shownDrift.current = thread.checkoutDrift
-  const [commitAction, setCommitAction] = useState<CommitButtonAction>('commit')
-  const shownPhase = commitPhase ?? resumedCommitPhase
-  const shownAction: CommitButtonAction =
-    commitPhase !== null
-      ? commitAction
-      : resumedCommitPhase !== null
-        ? // Pushing without auto-push can only be a plain push.
-          resumedCommitPhase === 'pushing' && !thread.commitAutoPush
-          ? 'push'
-          : 'commit'
-        : canCommit
-          ? 'commit'
-          : 'push'
+  const shownAction: CommitButtonAction = activeCommit
+    ? activeCommit.action
+    : resumedCommitPhase !== null
+      ? // Pushing without auto-push can only be a plain push.
+        resumedCommitPhase === 'pushing' && !thread.commitAutoPush
+        ? 'push'
+        : 'commit'
+      : canCommit
+        ? 'commit'
+        : 'push'
+  const commitWaitLabel = shownAction === 'push' || shownPhase === 'pushing' ? 'push' : 'commit'
   const showCommit = shownPhase !== null || canCommit || canPush
   const commitDisabledReason =
     (workingTree?.conflicted ?? 0) > 0 && shownAction === 'commit'
@@ -1091,40 +1173,26 @@ function SessionView({
         : null
   const commit = (): void => {
     if (protectedPrimary && hasChanges(workingTree)) return setError(protectedPrimaryError)
-    if (!canCommit || shownPhase || commitDisabledReason || busyRef.current) return
-    setCommitAction('commit')
-    commitActive.current = true
-    setCommitPhase('generating')
-    void run('commit', async () => {
-      try {
-        const result = await api.appState.commitThreadChanges(thread.id)
-        // Hide the button until a fresh status confirms what's left to commit.
-        if (result.committed && mounted.current) setWorkingTree(null)
-        if (!result.ok) throw new Error(result.error ?? 'Could not commit the changes.')
-      } finally {
-        commitActive.current = false
-        if (mounted.current) setCommitPhase(null)
-        void refreshWorkingTree()
-      }
-    })
+    if (!canCommit || shownPhase || commitDisabledReason || busyRef.current || flushingRef.current)
+      return
+    setError(null)
+    void startThreadCommit(
+      thread.id,
+      'commit',
+      () => api.appState.commitThreadChanges(thread.id),
+      api.copilot.send
+    )
   }
   const push = (): void => {
     if (protectedPrimary && (workingTree?.ahead ?? 0) > 0) return setError(protectedPrimaryError)
-    if (!canPush || shownPhase || busy || busyRef.current) return
-    setCommitAction('push')
-    commitActive.current = true
-    setCommitPhase('pushing')
-    void run('push', async () => {
-      try {
-        const result = await api.appState.pushThreadChanges(thread.id)
-        if (result.pushed && mounted.current) setWorkingTree(null)
-        if (!result.ok) throw new Error(result.error ?? 'Could not push the commits.')
-      } finally {
-        commitActive.current = false
-        if (mounted.current) setCommitPhase(null)
-        void refreshWorkingTree()
-      }
-    })
+    if (!canPush || shownPhase || busy || busyRef.current || flushingRef.current) return
+    setError(null)
+    void startThreadCommit(
+      thread.id,
+      'push',
+      () => api.appState.pushThreadChanges(thread.id),
+      api.copilot.send
+    )
   }
   const commitRef = useRef(commit)
   commitRef.current = commit
@@ -1152,6 +1220,16 @@ function SessionView({
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [isAside])
+  const pendingQueued = useMemo(
+    () =>
+      !isAside && commitQueue.queued.length
+        ? [
+            ...(session?.queuedMessages ?? NONE),
+            ...commitQueue.queued.map(({ id, text }) => ({ id, text }))
+          ]
+        : (session?.queuedMessages ?? NONE),
+    [isAside, commitQueue.queued, session?.queuedMessages]
+  )
   const status = stopping
     ? 'Stopping…'
     : busy === 'start'
@@ -1166,7 +1244,7 @@ function SessionView({
               ? 'Watching background commands'
               : session?.phase === 'idle'
                 ? 'Ready'
-                : session?.phase === 'error' || (error && !session)
+                : session?.phase === 'error' || (localError && !session)
                   ? session?.sessionId
                     ? 'Session error'
                     : 'Could not connect'
@@ -1356,18 +1434,23 @@ function SessionView({
             </Button>
           </div>
         </Presence>
-        <Presence show={Boolean(error || session?.error)} motion="collapse">
+        <Presence show={Boolean(localError || session?.error)} motion="collapse">
           <div className="tm-session-slot">
             <div className="tm-session-error" role="alert">
-              <span>{error ?? session?.error}</span>
+              <span>{localError ?? session?.error}</span>
               <Presence
-                show={Boolean(error && error !== session?.error && error !== sdk?.updateError)}
+                show={Boolean(
+                  localError && localError !== session?.error && localError !== sdk?.updateError
+                )}
                 motion="fade"
               >
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => setError(null)}
+                  onClick={() => {
+                    setError(null)
+                    if (!isAside) clearCommitError(thread.id)
+                  }}
                   aria-label="Dismiss error"
                 >
                   Dismiss
@@ -1378,7 +1461,9 @@ function SessionView({
         </Presence>
         <Presence
           show={
-            session?.phase === 'error' || session?.phase === 'disconnected' || (!session && !!error)
+            session?.phase === 'error' ||
+            session?.phase === 'disconnected' ||
+            (!session && !!localError)
           }
           motion="collapse"
         >
@@ -1458,7 +1543,7 @@ function SessionView({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={Boolean(busy)}
+                disabled={Boolean(ownBusy) || commitQueue.flushing}
                 onClick={toggleSkipAutoCompact}
               >
                 {skipAutoCompact ? 'Compact instead' : 'Skip compaction'}
@@ -1489,7 +1574,7 @@ function SessionView({
           </Presence>
           <PendingMessages
             steering={session?.steeringMessages ?? NONE}
-            queued={session?.queuedMessages ?? NONE}
+            queued={pendingQueued}
             cancelling={cancelling}
             onCancel={cancelQueued}
           />
@@ -1512,7 +1597,12 @@ function SessionView({
             timeline={prompts}
             hasAttachments={attachments.length > 0}
             hasInteraction={Boolean(session?.pendingInteraction)}
-            mode={replying ? 'reply' : running ? delivery : 'send'}
+            mode={replying ? 'reply' : queueingForCommit ? 'queue' : running ? delivery : 'send'}
+            placeholder={
+              queueingForCommit
+                ? `Queue a message to send after the ${commitWaitLabel} finishes…`
+                : undefined
+            }
             interactionKind={session?.pendingInteraction?.kind}
             onChange={(value) =>
               updateDraft((current) => ({
@@ -1535,16 +1625,20 @@ function SessionView({
               size="sm"
               variant="ghost"
               iconOnly
-              disabled={Boolean(busy)}
+              disabled={Boolean(ownBusy) || commitQueue.flushing}
               aria-label="Attach files"
               title="Attach files (or drop them anywhere in this session)"
               onClick={() =>
-                void run('attachments', async () => {
-                  const result = await api.copilot.pickAttachments()
-                  if (!result.ok && !result.cancelled)
-                    throw new Error(result.error ?? 'Could not attach files.')
-                  if (result.attachments) attach(result.attachments)
-                })
+                void run(
+                  'attachments',
+                  async () => {
+                    const result = await api.copilot.pickAttachments()
+                    if (!result.ok && !result.cancelled)
+                      throw new Error(result.error ?? 'Could not attach files.')
+                    if (result.attachments) attach(result.attachments)
+                  },
+                  { allowDuringCommit: true }
+                )
               }
             >
               <PaperclipIcon aria-hidden="true" />
@@ -1643,16 +1737,22 @@ function SessionView({
                 />
               </Presence>
               <SendButton
-                running={running}
+                running={running || queueingForCommit}
+                canSteer={running && !queueingForCommit}
                 replying={replying}
-                delivery={delivery}
+                delivery={queueingForCommit ? 'queue' : delivery}
+                queueTitle={
+                  queueingForCommit
+                    ? `Queue to send after the ${commitWaitLabel} finishes (Enter)`
+                    : undefined
+                }
                 onDeliveryChange={(value) => {
                   setDelivery(value)
                   promptRef.current?.focus()
                 }}
                 busy={busy === 'send'}
                 disabled={
-                  Boolean(busy) ||
+                  (queueingForCommit ? false : Boolean(busy)) ||
                   !(ready || sendWhileRunning || replying) ||
                   (!prompt.trim() && !attachments.length)
                 }

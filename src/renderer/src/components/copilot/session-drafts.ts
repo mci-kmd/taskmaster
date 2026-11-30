@@ -6,7 +6,7 @@ import {
   type DraftAttachment
 } from './attachment-markers'
 
-type Draft = {
+export type Draft = {
   prompt: string
   attachments: DraftAttachment[]
   agentMode: CopilotAgentMode | null
@@ -24,15 +24,17 @@ const subscribe = (listener: () => void): (() => void) => {
   }
 }
 
+export function updateSessionDraft(threadId: string, change: (draft: Draft) => Draft): void {
+  drafts.set(threadId, change(drafts.get(threadId) ?? emptyDraft))
+  listeners.forEach((listener) => listener())
+}
+
 export function useSessionDraft(
   threadId: string
 ): [Draft, (update: (draft: Draft) => Draft) => void] {
   const draft = useSyncExternalStore(subscribe, () => drafts.get(threadId) ?? emptyDraft)
   const update = useCallback(
-    (change: (draft: Draft) => Draft) => {
-      drafts.set(threadId, change(drafts.get(threadId) ?? emptyDraft))
-      listeners.forEach((listener) => listener())
-    },
+    (change: (draft: Draft) => Draft) => updateSessionDraft(threadId, change),
     [threadId]
   )
   return [draft, update]

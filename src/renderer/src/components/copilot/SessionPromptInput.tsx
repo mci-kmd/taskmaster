@@ -51,6 +51,7 @@ export default function SessionPromptInput({
   onPastedText,
   attachmentNames = [],
   mode,
+  placeholder,
   interactionKind,
   onStepEffort
 }: {
@@ -69,6 +70,8 @@ export default function SessionPromptInput({
   onPastedText?: (pasted: PastedText) => void
   attachmentNames?: string[]
   mode: SendMode
+  /** Overrides the mode's default placeholder when provided. */
+  placeholder?: string
   /** Kind of the pending request, used to explain what a reply does. */
   interactionKind?: CopilotInteraction['kind']
   /** Raises (`1`) or lowers (`-1`) the reasoning effort for the next message. */
@@ -369,13 +372,14 @@ export default function SessionPromptInput({
             }
           }}
           placeholder={
-            mode === 'reply'
+            placeholder ??
+            (mode === 'reply'
               ? interactionKind
                 ? REPLY_PLACEHOLDERS[interactionKind]
                 : PLACEHOLDERS.reply
               : hasInteraction
                 ? INTERACTION_PLACEHOLDER
-                : PLACEHOLDERS[mode]
+                : PLACEHOLDERS[mode])
           }
         />
       </div>

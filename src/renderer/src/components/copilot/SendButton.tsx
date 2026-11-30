@@ -33,6 +33,7 @@ export default function SendButton({
   canSteer = true,
   replying = false,
   delivery,
+  queueTitle,
   disabled,
   busy = false,
   onDeliveryChange,
@@ -43,12 +44,15 @@ export default function SendButton({
   /** The message replies to a pending request instead of steering or queueing. */
   replying?: boolean
   delivery: CopilotSendDelivery
+  /** Overrides the Queue tooltip when waiting on something other than Copilot (e.g. a commit). */
+  queueTitle?: string
   disabled: boolean
   busy?: boolean
   onDeliveryChange: (delivery: CopilotSendDelivery) => void
   onSend: () => void
 }): React.JSX.Element {
   const mode: SendMode = replying ? 'reply' : !running ? 'send' : canSteer ? delivery : 'queue'
+  const modeTitle = mode === 'queue' && queueTitle ? queueTitle : MODES[mode].title
   const split = running && canSteer && !replying
   const [open, setOpen] = useState(false)
   const menuId = useId()
@@ -125,7 +129,7 @@ export default function SendButton({
         disabled={disabled}
         aria-label={MODES[mode].label}
         aria-busy={busy || undefined}
-        title={MODES[mode].title}
+        title={modeTitle}
         onClick={onSend}
       >
         {/* Every label shares one cell, so the button keeps its width while they crossfade. */}

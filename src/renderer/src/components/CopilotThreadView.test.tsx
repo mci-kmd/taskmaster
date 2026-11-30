@@ -1684,7 +1684,7 @@ describe('AI commit button', () => {
     expect(commitButton()!.getAttribute('aria-label')).toBe('Commit and push')
   })
 
-  it('shows each phase while committing and blocks sending until done', async () => {
+  it('shows each phase while committing and switches composer to queueing until done', async () => {
     appState.getBranchStatus.mockResolvedValue(dirty)
     const pending = deferred<{ ok: boolean; committed?: boolean }>()
     appState.commitThreadChanges.mockReturnValue(pending.promise)
@@ -1698,7 +1698,8 @@ describe('AI commit button', () => {
     expect(appState.commitThreadChanges).toHaveBeenCalledWith(t.id)
     expect(commitButton()!.dataset.phase).toBe('generating')
     expect(commitButton()!.title).toBe('Writing commit message…')
-    expect(send().disabled).toBe(true)
+    const queue = screen.getByRole('button', { name: 'Queue' }) as HTMLButtonElement
+    expect(queue.disabled).toBe(false)
 
     act(() => commitProgress({ threadId: 'other', phase: 'hook' }))
     expect(commitButton()!.dataset.phase).toBe('generating')
@@ -1714,7 +1715,7 @@ describe('AI commit button', () => {
     expect(send().disabled).toBe(false)
   })
 
-  it('keeps showing a commit started before the view opened', async () => {
+  it('keeps showing a commit started before the view opened and flushes queued prompts', async () => {
     appState.getBranchStatus.mockResolvedValue(dirty)
     const t = { ...thread(), commitPhase: 'generating' as const }
     const view = render(<CopilotThreadView thread={t} onSessionChange={vi.fn()} />)
@@ -1724,11 +1725,14 @@ describe('AI commit button', () => {
     expect(commitButton()!.dataset.phase).toBe('generating')
     expect(commitButton()!.dataset.action).toBe('commit')
     expect(commitButton()!.getAttribute('aria-busy')).toBe('true')
-    expect(send().disabled).toBe(true)
+    const queue = screen.getByRole('button', { name: 'Queue' }) as HTMLButtonElement
+    expect(queue.disabled).toBe(false)
     fireEvent.click(commitButton()!)
     fireEvent.keyDown(input(), { key: 'Enter' })
     expect(appState.commitThreadChanges).not.toHaveBeenCalled()
     expect(mock.send).not.toHaveBeenCalled()
+    expect(screen.getByText('Next task')).toBeTruthy()
+    expect(input().value).toBe('')
 
     view.rerender(
       <CopilotThreadView thread={{ ...t, commitPhase: 'pushing' }} onSessionChange={vi.fn()} />
@@ -1743,7 +1747,144 @@ describe('AI commit button', () => {
     )
     await waitFor(() => expect(commitButton()).toBeNull())
     expect(appState.getBranchStatus).toHaveBeenCalled()
-    expect(send().disabled).toBe(false)
+    await waitFor(() =>
+      expect(mock.send).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: t.id, prompt: 'Next task' })
+      )
+    )
+    expect(send().disabled).toBe(true)
+  })
+
+  it('queues prompts while committing and sends them once the commit succeeds', async () => {
+    appState.getBranchStatus.mockResolvedValue(dirty)
+    const pending = deferred<{ ok: boolean; committed?: boolean }>()
+    appState.commitThreadChanges.mockReturnValue(pending.promise)
+    const t = thread()
+    render(<CopilotThreadView thread={t} onSessionChange={vi.fn()} />)
+    await ready()
+    await waitFor(() => expect(commitButton()).not.toBeNull())
+
+    fireEvent.click(commitButton()!)
+    fireEvent.change(input(), { target: { value: 'First queued prompt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    expect(mock.send).not.toHaveBeenCalled()
+    expect(input().value).toBe('')
+    expect(screen.getByText('First queued prompt')).toBeTruthy()
+
+    fireEvent.change(input(), { target: { value: 'Second queued prompt' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(screen.getByText('Second queued prompt')).toBeTruthy()
+
+    appState.getBranchStatus.mockResolvedValue(clean)
+    await act(async () => pending.resolve({ ok: true, committed: true }))
+
+    await waitFor(() => expect(mock.send).toHaveBeenCalledTimes(2))
+    expect(mock.send.mock.calls[0][0]).toMatchObject({
+      threadId: t.id,
+      prompt: 'First queued prompt'
+    })
+    expect(mock.send.mock.calls[0][0].delivery).toBeUndefined()
+    expect(mock.send.mock.calls[1][0]).toMatchObject({
+      threadId: t.id,
+      prompt: 'Second queued prompt',
+      delivery: 'queue'
+    })
+  })
+
+  it('cancels queued prompts and restores their text when committing or pushing fails', async () => {
+    appState.getBranchStatus.mockResolvedValue(dirty)
+    const pending = deferred<{ ok: boolean; committed?: boolean; error?: string }>()
+    appState.commitThreadChanges.mockReturnValue(pending.promise)
+    const t = thread()
+    render(<CopilotThreadView thread={t} onSessionChange={vi.fn()} />)
+    await ready()
+    await waitFor(() => expect(commitButton()).not.toBeNull())
+
+    fireEvent.click(commitButton()!)
+    fireEvent.change(input(), { target: { value: 'Do not lose this prompt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+    expect(input().value).toBe('')
+    expect(screen.getByText('Do not lose this prompt')).toBeTruthy()
+
+    // Text typed afterwards is kept alongside the restored queued prompt.
+    fireEvent.change(input(), { target: { value: 'Extra detail' } })
+
+    await act(async () =>
+      pending.resolve({ ok: false, committed: true, error: 'Committed, but push failed: rejected' })
+    )
+
+    expect(mock.send).not.toHaveBeenCalled()
+    expect(await screen.findByText('Committed, but push failed: rejected')).toBeTruthy()
+    expect(screen.queryByLabelText('Queued messages')).toBeNull()
+    expect(input().value).toBe('Do not lose this prompt\n\nExtra detail')
+  })
+
+  it('queues prompts while pushing and cancels or sends based on push outcome', async () => {
+    appState.getBranchStatus.mockResolvedValue({ ...clean, ahead: 1 })
+    const firstPush = deferred<{ ok: boolean; pushed?: boolean; error?: string }>()
+    appState.pushThreadChanges.mockReturnValueOnce(firstPush.promise)
+    const t = thread()
+    render(<CopilotThreadView thread={t} onSessionChange={vi.fn()} />)
+    await ready()
+    await waitFor(() => expect(commitButton()?.dataset.action).toBe('push'))
+
+    fireEvent.click(commitButton()!)
+    fireEvent.change(input(), { target: { value: 'Follow up after push' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(mock.send).not.toHaveBeenCalled()
+    expect(screen.getByText('Follow up after push')).toBeTruthy()
+
+    await act(async () => firstPush.resolve({ ok: false, pushed: false, error: 'Push rejected' }))
+    expect(mock.send).not.toHaveBeenCalled()
+    expect(await screen.findByText('Push rejected')).toBeTruthy()
+    expect(input().value).toBe('Follow up after push')
+
+    const secondPush = deferred<{ ok: boolean; pushed?: boolean }>()
+    appState.pushThreadChanges.mockReturnValueOnce(secondPush.promise)
+    fireEvent.click(commitButton()!)
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    expect(input().value).toBe('')
+
+    appState.getBranchStatus.mockResolvedValue(clean)
+    await act(async () => secondPush.resolve({ ok: true, pushed: true }))
+    await waitFor(() =>
+      expect(mock.send).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: t.id, prompt: 'Follow up after push' })
+      )
+    )
+  })
+
+  it('lets the user cancel a commit-queued prompt and keeps the queue across thread switches', async () => {
+    appState.getBranchStatus.mockResolvedValue(dirty)
+    const pending = deferred<{ ok: boolean; committed?: boolean }>()
+    appState.commitThreadChanges.mockReturnValue(pending.promise)
+    const first = thread()
+    const second = thread()
+    const view = render(<CopilotThreadView thread={first} onSessionChange={vi.fn()} />)
+    await ready()
+    await waitFor(() => expect(commitButton()).not.toBeNull())
+
+    fireEvent.click(commitButton()!)
+    fireEvent.change(input(), { target: { value: 'Remove me' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+    fireEvent.change(input(), { target: { value: 'Keep me' } })
+    fireEvent.keyDown(input(), { key: 'Enter' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel queued message: Remove me' }))
+    expect(screen.queryByText('Remove me')).toBeNull()
+    expect(screen.getByText('Keep me')).toBeTruthy()
+
+    // Switch away to another thread while the commit finishes in the background.
+    view.rerender(<CopilotThreadView thread={second} onSessionChange={vi.fn()} />)
+    await ready()
+    expect(screen.queryByText('Keep me')).toBeNull()
+
+    await act(async () => pending.resolve({ ok: true, committed: true }))
+    await waitFor(() =>
+      expect(mock.send).toHaveBeenCalledWith(
+        expect.objectContaining({ threadId: first.id, prompt: 'Keep me' })
+      )
+    )
   })
 
   it('commits with Ctrl+S and reports failures', async () => {
