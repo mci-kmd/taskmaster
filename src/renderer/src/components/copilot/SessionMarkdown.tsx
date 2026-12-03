@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { CheckIcon, CloseIcon, CopyIcon } from '../Icons'
+import { CheckIcon, CloseIcon, CopyIcon, WrapTextIcon } from '../Icons'
 import Button from '../ui/Button'
+import { toggleCodeWrap, useCodeWrap } from './code-wrap'
 import { highlightCode } from './highlight-code'
 import { safeExternalUrl } from './safe-external-url'
 
@@ -79,11 +80,26 @@ const CodeBlock = memo(function CodeBlock({
   text: string
   language?: string
 }): React.JSX.Element {
+  const wrap = useCodeWrap()
   return (
-    <div className="tm-session-code">
+    <div className="tm-session-code" data-wrap={wrap || undefined}>
       <div className="tm-session-code-toolbar">
         <span>{language || 'Code'}</span>
-        <CopyButton text={text} label="Copy code" iconOnly />
+        <div className="tm-session-code-actions">
+          <Button
+            size="xs"
+            variant="ghost"
+            iconOnly
+            className="tm-session-code-wrap"
+            aria-pressed={wrap}
+            aria-label={wrap ? 'Disable line wrap' : 'Wrap lines'}
+            title={wrap ? 'Disable line wrap' : 'Wrap lines'}
+            onClick={toggleCodeWrap}
+          >
+            <WrapTextIcon aria-hidden="true" />
+          </Button>
+          <CopyButton text={text} label="Copy code" iconOnly />
+        </div>
       </div>
       <pre>
         <code>

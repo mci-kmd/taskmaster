@@ -5,7 +5,7 @@ export type WorkItemProvider = 'github' | 'azure-devops'
 /** A GitHub issue/pull request or Azure DevOps work item a thread is linked to. */
 export type ThreadWorkItem = {
   provider: WorkItemProvider
-  /** Canonical URL; identifies the link. */
+  /** Canonical URL for opening the work item. */
   url: string
   /** `owner/repo` on GitHub, `organization/project` on Azure DevOps. */
   container: string
@@ -13,6 +13,8 @@ export type ThreadWorkItem = {
   /** Optional title, as reported by the agent. */
   title?: string
 }
+
+const GUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const MAX_THREAD_WORK_ITEMS = 20
 const MAX_TITLE_LENGTH = 200
@@ -108,22 +110,69 @@ export function normalizeWorkItemTitle(value: unknown): string | undefined {
   return title.length > MAX_TITLE_LENGTH ? `${title.slice(0, MAX_TITLE_LENGTH - 1)}…` : title
 }
 
+/**
+ * Identity key for deduplicating links to the same work item across alternate URLs:
+ * - Azure DevOps work item IDs are unique per organization (project GUIDs, names and casing vary).
+ * - GitHub issues and pull requests share one numbering space per repo, and names are case-insensitive.
+ */
+export function workItemKey(
+  item: Pick<ThreadWorkItem, 'provider' | 'container' | 'number'>
+): string {
+  if (item.provider === 'azure-devops') {
+    const slash = item.container.indexOf('/')
+    const organization = slash > 0 ? item.container.slice(0, slash) : item.container
+    return `azure-devops:${organization.toLowerCase()}#${item.number}`
+  }
+  return `${item.provider}:${item.container.toLowerCase()}#${item.number}`
+}
+
+function workItemSpecificity(item: Pick<ThreadWorkItem, 'provider' | 'url' | 'container'>): number {
+  if (item.provider === 'azure-devops') {
+    const slash = item.container.indexOf('/')
+    const project = slash >= 0 ? item.container.slice(slash + 1) : ''
+    return GUID_PATTERN.test(project) ? 0 : 1
+  }
+  if (item.provider === 'github') {
+    return item.url.includes('/pull/') ? 1 : 0
+  }
+  return 0
+}
+
+/** Merges two representations of the same work item, preferring named ADO projects and GitHub PR URLs. */
+export function mergeThreadWorkItem(
+  existing: ThreadWorkItem,
+  incoming: ThreadWorkItem,
+  options: { preferIncomingTitle?: boolean } = {}
+): ThreadWorkItem {
+  const base = workItemSpecificity(incoming) > workItemSpecificity(existing) ? incoming : existing
+  const title = options.preferIncomingTitle
+    ? (incoming.title ?? existing.title)
+    : (existing.title ?? incoming.title)
+  const { title: _ignored, ...rest } = base
+  void _ignored
+  return title ? { ...rest, title } : rest
+}
+
 /** Drops invalid entries and duplicates, canonicalizing the rest. Absent when nothing remains. */
 export function normalizeThreadWorkItems(value: unknown): ThreadWorkItem[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const items: ThreadWorkItem[] = []
-  const seen = new Set<string>()
+  const byKey = new Map<string, ThreadWorkItem>()
   for (const entry of value) {
     if (!entry || typeof entry !== 'object') continue
     const record = entry as Record<string, unknown>
     const parsed = parseWorkItemReference(typeof record.url === 'string' ? record.url : null)
-    if (!parsed || seen.has(parsed.url)) continue
-    seen.add(parsed.url)
+    if (!parsed) continue
     const title = normalizeWorkItemTitle(record.title)
-    items.push(title ? { ...parsed, title } : parsed)
-    if (items.length === MAX_THREAD_WORK_ITEMS) break
+    const candidate: ThreadWorkItem = title ? { ...parsed, title } : parsed
+    const key = workItemKey(candidate)
+    const existing = byKey.get(key)
+    if (existing) {
+      byKey.set(key, mergeThreadWorkItem(existing, candidate))
+    } else if (byKey.size < MAX_THREAD_WORK_ITEMS) {
+      byKey.set(key, candidate)
+    }
   }
-  return items.length > 0 ? items : undefined
+  return byKey.size > 0 ? [...byKey.values()] : undefined
 }
 
 export function sameThreadWorkItems(

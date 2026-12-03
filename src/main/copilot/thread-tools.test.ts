@@ -225,6 +225,72 @@ describe('thread tools', () => {
     expect(thread).not.toHaveProperty('workItems')
   })
 
+  it('deduplicates and unlinks alternate URLs for the same ADO or GitHub work item', () => {
+    const guidUrl =
+      'https://dev.azure.com/kmddk/35572292-98f1-4a44-9113-b5d3f7853c09/_workitems/edit/2253327'
+    const namedUrl = 'https://dev.azure.com/kmddk/KMD%20Identity/_workitems/edit/2253327'
+    const { thread, call } = setup([
+      {
+        provider: 'azure-devops',
+        url: guidUrl,
+        container: 'kmddk/35572292-98f1-4a44-9113-b5d3f7853c09',
+        number: 2253327,
+        title: 'Aspire portal startup issues'
+      }
+    ])
+
+    // Linking named-project URL upgrades the existing GUID link instead of adding a duplicate.
+    const upgraded = parse(
+      call(THREAD_TOOL_NAMES.linkWorkItems, { workItems: [{ url: namedUrl }] })
+    )
+    expect(upgraded.workItems).toEqual([
+      {
+        reference: 'kmddk/KMD Identity#2253327',
+        url: namedUrl,
+        title: 'Aspire portal startup issues'
+      }
+    ])
+
+    // Re-linking the GUID URL keeps the named project and updates the title.
+    const keptNamed = parse(
+      call(THREAD_TOOL_NAMES.linkWorkItems, {
+        workItems: [{ url: guidUrl, title: 'Updated title' }]
+      })
+    )
+    expect(keptNamed.workItems).toEqual([
+      {
+        reference: 'kmddk/KMD Identity#2253327',
+        url: namedUrl,
+        title: 'Updated title'
+      }
+    ])
+
+    // Unlinking by the GUID alias removes the named-project entry.
+    parse(call(THREAD_TOOL_NAMES.linkWorkItems, { unlink: [guidUrl] }))
+    expect(thread).not.toHaveProperty('workItems')
+
+    // GitHub: linking a PR URL upgrades an existing issue/shorthand link and unlinks across case.
+    parse(
+      call(THREAD_TOOL_NAMES.linkWorkItems, {
+        workItems: [{ url: 'Octo/App#12', title: 'Fix' }]
+      })
+    )
+    const upgradedPr = parse(
+      call(THREAD_TOOL_NAMES.linkWorkItems, {
+        workItems: [{ url: 'https://github.com/octo/app/pull/12' }]
+      })
+    )
+    expect(upgradedPr.workItems).toEqual([
+      {
+        reference: 'octo/app#12',
+        url: 'https://github.com/octo/app/pull/12',
+        title: 'Fix'
+      }
+    ])
+    parse(call(THREAD_TOOL_NAMES.linkWorkItems, { unlink: ['OCTO/APP#12'] }))
+    expect(thread).not.toHaveProperty('workItems')
+  })
+
   it('lists links without changes and rejects anything that is not a work item', () => {
     const { thread, call, onThreadChanged } = setup([issue])
     expect(parse(call(THREAD_TOOL_NAMES.linkWorkItems, {})).workItems).toHaveLength(1)

@@ -4,7 +4,7 @@ import type {
   PersistedThread,
   ThreadWorkItem
 } from '../../../shared/app-types'
-import { sameThreadTaskNumbers, sameThreadWorkItems } from '../../../shared/work-items'
+import { sameThreadTaskNumbers, sameThreadWorkItems, workItemKey } from '../../../shared/work-items'
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000
 
@@ -78,10 +78,11 @@ export function createThreadAutoSettleService(dependencies: ThreadAutoSettleServ
     const settled: string[] = []
     const remoteCache = new Map<string, Promise<boolean | null>>()
     const checkRemote = (item: ThreadWorkItem): Promise<boolean | null> => {
-      const existing = remoteCache.get(item.url)
+      const key = workItemKey(item)
+      const existing = remoteCache.get(key)
       if (existing) return existing
       const pending = dependencies.isWorkItemCompleted(item).catch(() => null)
-      remoteCache.set(item.url, pending)
+      remoteCache.set(key, pending)
       return pending
     }
 

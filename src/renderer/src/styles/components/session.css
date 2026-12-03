@@ -140,6 +140,7 @@
     font-weight: 500;
   }
   .tm-session-copy svg,
+  .tm-session-code-wrap svg,
   .tm-session-pin svg,
   .tm-session-message-action svg {
     width: 13px;
@@ -793,12 +794,21 @@
     font-size: 10.5px;
     color: var(--color-fg-subtle);
   }
+  .tm-session-code-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
   .tm-session-markdown .tm-session-code pre {
     overflow-x: auto;
     padding: 2px 14px 12px;
     font-family: var(--font-mono);
     font-size: 12px;
     line-height: 18px;
+  }
+  .tm-session-markdown .tm-session-code[data-wrap] pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .tm-session-markdown .tm-session-code pre code {
     padding: 0;

@@ -6,8 +6,10 @@ import {
   MAX_THREAD_WORK_ITEMS,
   WORK_ITEM_INPUT_HINT,
   formatWorkItemReference,
+  mergeThreadWorkItem,
   normalizeWorkItemTitle,
-  parseWorkItemReference
+  parseWorkItemReference,
+  workItemKey
 } from '../../shared/work-items'
 
 /** A task of the thread's project, as the link tool reports it. */
@@ -111,7 +113,7 @@ function readUnlinks(args: Args): string[] {
   const value = args.unlink
   if (value === undefined || value === null) return []
   if (!Array.isArray(value)) throw new ToolInputError('"unlink" must be an array of strings.')
-  return value.map((entry, index) => parseOrThrow(entry, `unlink[${index}]`).url)
+  return value.map((entry, index) => workItemKey(parseOrThrow(entry, `unlink[${index}]`)))
 }
 
 function readTaskNumbers(args: Args, key: 'tasks' | 'unlinkTasks'): number[] {
@@ -328,12 +330,22 @@ export function createThreadTools(dependencies: ThreadToolDependencies): Tool[] 
       }
 
       const next = new Map<string, ThreadWorkItem>()
-      if (!replace) for (const item of thread.workItems ?? []) next.set(item.url, item)
-      for (const item of links) {
-        const existing = next.get(item.url)
-        next.set(item.url, { ...item, title: item.title ?? existing?.title })
+      if (!replace) {
+        for (const item of thread.workItems ?? []) {
+          const key = workItemKey(item)
+          const existing = next.get(key)
+          next.set(key, existing ? mergeThreadWorkItem(existing, item) : item)
+        }
       }
-      for (const url of unlinks) next.delete(url)
+      for (const item of links) {
+        const key = workItemKey(item)
+        const existing = next.get(key)
+        next.set(
+          key,
+          existing ? mergeThreadWorkItem(existing, item, { preferIncomingTitle: true }) : item
+        )
+      }
+      for (const key of unlinks) next.delete(key)
       const workItems = [...next.values()].map(({ title, ...item }) =>
         title ? { ...item, title } : item
       )

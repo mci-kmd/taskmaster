@@ -278,6 +278,15 @@ export function CopyIcon(props: IconProps): React.JSX.Element {
   )
 }
 
+export function WrapTextIcon(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...baseProps} {...props}>
+      <path d="M2.5 3.5h11M2.5 7.5h9a2 2 0 0 1 0 4H8.5M2.5 11.5h3.25" />
+      <path d="m10.25 9.75-1.75 1.75 1.75 1.75" />
+    </svg>
+  )
+}
+
 export function CheckIcon(props: IconProps): React.JSX.Element {
   return (
     <svg {...baseProps} {...props}>

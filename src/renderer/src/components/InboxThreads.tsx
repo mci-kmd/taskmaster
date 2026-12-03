@@ -12,7 +12,7 @@ import {
   type PresenceEntry
 } from '../lib/use-presence-list'
 import type { RepositorySnapshot, ThreadSnapshot, ThreadWorkItem } from '../../../shared/app-types'
-import { formatWorkItemReference } from '../../../shared/work-items'
+import { formatWorkItemReference, workItemKey } from '../../../shared/work-items'
 import type { SessionMap } from './TerminalSessions'
 import type { CopilotThreadStatus } from './ThreadTerminal'
 import ProjectIcon from './ProjectIcon'
@@ -862,7 +862,7 @@ function ThreadTooltip({
           </li>
         ))}
         {thread.workItems?.map((item) => (
-          <li key={item.url} className="tm-tooltip-row">
+          <li key={workItemKey(item)} className="tm-tooltip-row">
             <WorkItemKindIcon item={item} />
             <span>{describeWorkItem(item)}</span>
           </li>
@@ -941,7 +941,7 @@ function ThreadWorkItems({
               ? 'pull request'
               : 'issue'
         return (
-          <li key={item.url}>
+          <li key={workItemKey(item)}>
             <a
               className="tm-inbox-work-item"
               data-provider={item.provider}
