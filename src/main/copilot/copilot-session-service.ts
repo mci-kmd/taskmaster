@@ -1731,12 +1731,19 @@ export function createCopilotSessionService(dependencies: {
     if (event.type === 'tool.execution_partial_result') {
       const id = `tool:${event.data.toolCallId}`
       const existing = getTimelineItem(active, id)
-      if (existing?.type === 'tool') {
+      // `partialOutput` is a bounded cumulative snapshot, not an append-only delta.
+      // Ignore late output once the tool call has settled (e.g. a shell moved to background).
+      if (
+        existing?.type === 'tool' &&
+        existing.status === 'running' &&
+        event.data.partialOutput &&
+        event.data.partialOutput !== existing.detail
+      ) {
         upsertTimeline(
           active,
           {
             ...existing,
-            detail: `${existing.detail}${event.data.partialOutput}`
+            detail: event.data.partialOutput
           },
           { coalesce: true }
         )

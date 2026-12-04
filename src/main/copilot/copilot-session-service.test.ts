@@ -1317,6 +1317,50 @@ describe('Copilot timeline hydration', () => {
     })
   })
 
+  it('replaces tool output on cumulative partial snapshots and ignores late partials after completion', async () => {
+    const service = setup()
+    await service.start('thread')
+
+    emit('tool.execution_start', {
+      toolCallId: 'ps-1',
+      toolName: 'powershell',
+      shellToolInfo: { displayCommand: 'npm run build' }
+    })
+    emit('tool.execution_partial_result', { toolCallId: 'ps-1', partialOutput: '' })
+    expect(service.getSession('thread')!.timeline.at(-1)).toMatchObject({
+      detail: 'npm run build',
+      status: 'running'
+    })
+
+    emit('tool.execution_partial_result', {
+      toolCallId: 'ps-1',
+      partialOutput: 'npm notice\nline 1\n'
+    })
+    emit('tool.execution_partial_result', {
+      toolCallId: 'ps-1',
+      partialOutput: 'npm notice\nline 1\nline 2\n'
+    })
+    expect(service.getSession('thread')!.timeline.at(-1)).toMatchObject({
+      detail: 'npm notice\nline 1\nline 2\n',
+      status: 'running'
+    })
+
+    emit('tool.execution_complete', {
+      toolCallId: 'ps-1',
+      success: true,
+      result: '<command with shellId: 7036 moved to background>'
+    })
+    emit('tool.execution_partial_result', {
+      toolCallId: 'ps-1',
+      partialOutput: 'npm notice\nline 1\nline 2\nline 3\n'
+    })
+    expect(service.getSession('thread')!.timeline.at(-1)).toMatchObject({
+      title: 'powershell',
+      detail: '<command with shellId: 7036 moved to background>',
+      status: 'complete'
+    })
+  })
+
   it('buffers live events while history loads and makes concurrent starts await hydration', async () => {
     const history = deferred<SessionEvent[]>()
     harness.getEvents.mockReturnValue(history.promise)
