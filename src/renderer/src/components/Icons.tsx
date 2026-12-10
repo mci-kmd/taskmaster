@@ -55,10 +55,20 @@ export function GitPushIcon(props: IconProps): React.JSX.Element {
   )
 }
 
-export function PauseIcon(props: IconProps): React.JSX.Element {
+/** An arrow down to a baseline: parking a thread at the bottom of the inbox. */
+export function SuspendIcon(props: IconProps): React.JSX.Element {
   return (
     <svg {...baseProps} {...props}>
-      <path d="M5.75 3.5v9M10.25 3.5v9" />
+      <path d="M8 2.5V10M4.75 6.75 8 10l3.25-3.25M3 13.5h10" />
+    </svg>
+  )
+}
+
+/** An arrow up from a baseline: lifting a suspended thread back into the inbox. */
+export function UnsuspendIcon(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...baseProps} {...props}>
+      <path d="M8 10V2.5M4.75 5.75 8 2.5l3.25 3.25M3 13.5h10" />
     </svg>
   )
 }

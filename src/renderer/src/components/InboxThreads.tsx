@@ -33,12 +33,13 @@ import {
   ThreadIcon,
   PencilIcon,
   GearIcon,
-  PauseIcon,
   PlayIcon,
   QuestionIcon,
   SnoozeIcon,
+  SuspendIcon,
   TasksIcon,
   UndoIcon,
+  UnsuspendIcon,
   WorkItemIcon
 } from './Icons'
 import { COMMIT_PHASE_LABELS } from '../../../shared/commit'
@@ -273,7 +274,7 @@ export default function InboxThreads({
                       aria-label={`Unsuspend ${title}`}
                       title="Unsuspend thread"
                     >
-                      <PlayIcon width={11} height={11} />
+                      <UnsuspendIcon width={13} height={13} strokeWidth={1.7} />
                     </Button>
                   </div>
                 </div>
@@ -416,7 +417,7 @@ export default function InboxThreads({
                             : 'Suspend thread'
                         }
                       >
-                        <PauseIcon width={12} height={12} strokeWidth={1.8} />
+                        <SuspendIcon width={13} height={13} strokeWidth={1.7} />
                       </Button>
                     )}
                   </div>

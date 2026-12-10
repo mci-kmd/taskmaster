@@ -4,7 +4,7 @@ A personal Electron app for organizing repo-scoped Copilot SDK conversations and
 
 ## Current features
 
-- View all threads across projects in activity order, with manual settle/unsettle and a collapsed Settled threads section; a new prompt in a settled thread unsettles it. Suspend an idle thread (pause button on its card) to park it, compact and greyed, below the other active threads; Unsuspend, a new prompt or settling brings it back (pause button on its card) to park it, compact and greyed, below the other active threads; Unsuspend, a new prompt or settling brings it back
+- View all threads across projects in activity order, with manual settle/unsettle and a collapsed Settled threads section; a new prompt in a settled thread unsettles it. Suspend an idle thread (suspend button on its card) to park it, compact and greyed, below the other active threads; Unsuspend, a new prompt or settling brings it back
 - Snooze a thread from its right-click menu (1 hour, tomorrow 08:00, next Monday 08:00, or a custom time) to move it into a collapsed Snoozed threads section above the settled ones. When the time comes it returns to the top of the inbox marked Awakened (yellow, like Done) until you interact with it; Unsnooze, a new prompt or settling ends a snooze early
 - Settling or snoozing the open thread closes it, keeping its project selected
 - Choose a project from the sidebar to manage tasks, edit its configuration, or create a thread
