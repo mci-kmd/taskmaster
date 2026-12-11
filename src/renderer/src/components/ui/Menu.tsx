@@ -8,8 +8,18 @@ export type MenuItem = { label: string; disabled?: boolean } & (
   { onSelect: () => void; items?: never } | { items: MenuItem[]; onSelect?: never }
 )
 
-/** Where a menu opens: below a trigger element, or at a point (e.g. a right-click). */
-export type MenuAnchor = { element: RefObject<HTMLElement | null> } | { x: number; y: number }
+/**
+ * Where a menu opens: below a trigger element, or at a point (e.g. a right-click). For a point
+ * anchor, `origin` identifies the right-clicked element so only scrolling an ancestor of it
+ * dismisses the menu.
+ */
+export type MenuAnchor =
+  | { element: RefObject<HTMLElement | null> }
+  | {
+      x: number
+      y: number
+      origin?: HTMLElement | null
+    }
 
 const MENU_WIDTH = 180
 const MARGIN = 8
@@ -37,8 +47,8 @@ function moveFocus(element: HTMLElement | null, key: string): boolean {
 /**
  * A themed menu popup (the app's replacement for native menus). It focuses its first item,
  * moves with the arrow keys, Home and End, closes on Escape, Tab, a click elsewhere, resizing
- * or scrolling, and animates in and out. Items with `items` open a submenu on hover, click,
- * Enter or ArrowRight; ArrowLeft or Escape returns to the parent item.
+ * or scrolling its anchor's container, and animates in and out. Items with `items` open a submenu
+ * on hover, click, Enter or ArrowRight; ArrowLeft or Escape returns to the parent item.
  */
 export default function Menu({
   open,
@@ -61,10 +71,12 @@ export default function Menu({
   const submenu = useRef<HTMLDivElement>(null)
   const popup = usePresence(open)
   const onCloseRef = useRef(onClose)
+  const anchorRef = useRef(anchor)
   // The open submenu: its parent item's label, and whether to focus its first item.
   const [sub, setSub] = useState<{ label: string; focus: boolean } | null>(null)
   useLayoutEffect(() => {
     onCloseRef.current = onClose
+    anchorRef.current = anchor
   })
   if (!open && sub) setSub(null)
   const subItems = sub ? items.find((item) => item.label === sub.label)?.items : undefined
@@ -138,15 +150,31 @@ export default function Menu({
         onCloseRef.current(false)
     }
     const dismiss = (): void => onCloseRef.current(false)
+    const onScroll = (event: Event): void => {
+      const target = event.target
+      if (target === window || target === document) {
+        onCloseRef.current(false)
+        return
+      }
+      if (!(target instanceof Node)) return
+      if (menu.current?.contains(target) || submenu.current?.contains(target)) return
+      const currentAnchor = anchorRef.current
+      const anchorNode = currentAnchor
+        ? 'element' in currentAnchor
+          ? currentAnchor.element.current
+          : currentAnchor.origin
+        : null
+      if (anchorNode && target.contains(anchorNode)) onCloseRef.current(false)
+    }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('focusin', outside)
     window.addEventListener('resize', dismiss)
-    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('focusin', outside)
       window.removeEventListener('resize', dismiss)
-      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('scroll', onScroll, true)
     }
   }, [open, ignore])
 

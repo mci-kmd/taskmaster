@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type {
   MutationResult,
   PersistedRepository,
@@ -11,6 +11,7 @@ import { runGit, tryGit } from '../../backends/git-client'
 import { createRepositoryWorktreeService, parseWorktreeList } from './repository-worktree-service'
 
 const tempDirs: string[] = []
+let templateRepo: string
 
 function tempDir(prefix: string): string {
   const directory = mkdtempSync(join(tmpdir(), prefix))
@@ -24,15 +25,14 @@ function commit(cwd: string, file: string): void {
   runGit(cwd, ['-c', 'user.name=Test', '-c', 'user.email=t@example.com', 'commit', '-m', file])
 }
 
-function createRepository(): { repo: string; bare: string } {
+function createRepository(): { repo: string } {
   const repo = tempDir('taskmaster-worktrees-')
-  runGit(repo, ['init', '--initial-branch=main'])
-  commit(repo, 'README.md')
-  const bare = tempDir('taskmaster-worktrees-bare-')
-  runGit(bare, ['init', '--bare'])
-  runGit(repo, ['remote', 'add', 'origin', bare])
-  runGit(repo, ['push', '-u', 'origin', 'main'])
-  return { repo, bare }
+  cpSync(templateRepo, repo, { recursive: true })
+  return { repo }
+}
+
+function markRemoteBranch(repo: string, branchName: string): void {
+  runGit(repo, ['update-ref', `refs/remotes/origin/${branchName}`, `refs/heads/${branchName}`])
 }
 
 function addWorktree(repo: string, branchName: string): string {
@@ -66,10 +66,20 @@ function createService(
   return { service, refreshRepositoryGitState }
 }
 
+beforeAll(() => {
+  templateRepo = mkdtempSync(join(tmpdir(), 'taskmaster-worktrees-template-'))
+  runGit(templateRepo, ['init', '--initial-branch=main'])
+  commit(templateRepo, 'README.md')
+})
+
 afterEach(() => {
   for (const directory of tempDirs.splice(0)) {
-    rmSync(directory, { recursive: true, force: true })
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
   }
+})
+
+afterAll(() => {
+  if (templateRepo) rmSync(templateRepo, { recursive: true, force: true, maxRetries: 3 })
 })
 
 describe('parseWorktreeList', () => {
@@ -100,11 +110,12 @@ describe('parseWorktreeList', () => {
   })
 })
 
-describe('repository worktree service', () => {
+describe('repository worktree service', { timeout: 30_000 }, () => {
   it('reports remote branches, local changes and thread usage', async () => {
     const { repo } = createRepository()
-    const pushed = addWorktree(repo, 'pushed')
-    runGit(pushed, ['push', 'origin', 'pushed'])
+    markRemoteBranch(repo, 'main')
+    addWorktree(repo, 'pushed')
+    markRemoteBranch(repo, 'pushed')
     const dirty = addWorktree(repo, 'dirty')
     writeFileSync(join(dirty, 'new.txt'), 'x')
     const used = addWorktree(repo, 'used')
@@ -177,7 +188,7 @@ describe('repository worktree service', () => {
   it('refuses to clean up worktrees that are pushed, dirty or the main checkout', async () => {
     const { repo } = createRepository()
     const pushed = addWorktree(repo, 'pushed')
-    runGit(pushed, ['push', 'origin', 'pushed'])
+    markRemoteBranch(repo, 'pushed')
     const dirty = addWorktree(repo, 'dirty')
     writeFileSync(join(dirty, 'new.txt'), 'x')
     const { service } = createService(repo)

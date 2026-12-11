@@ -11,6 +11,7 @@ import type {
 } from '../../../shared/app-types'
 import { resolveCommitMessageModel } from '../../../shared/commit'
 import type { GitCommandResult } from '../../backends/git-client'
+import { sanitizeUserFacingMessage } from '../shared/user-facing-messages'
 import type { ThreadGitContext } from '../threads/thread-git-context'
 
 export type CommitMessageRequest = CopilotModelSelection & {
@@ -65,7 +66,12 @@ export function cleanCommitMessage(reply: string): string {
 }
 
 const gitError = (result: GitCommandResult, fallback: string): string =>
-  result.stderr.trim() || result.stdout.trim() || fallback
+  sanitizeUserFacingMessage(result.stderr.trim() || result.stdout.trim()).trim() || fallback
+
+const formatGitFailure = (prefix: string, result: GitCommandResult, fallback: string): string => {
+  const detail = gitError(result, fallback)
+  return detail.includes('\n') ? `${prefix}:\n${detail}` : `${prefix}: ${detail}`
+}
 
 export function createThreadCommitService(dependencies: {
   resolveThreadContext: (threadId: string) => ThreadGitContext
@@ -223,7 +229,10 @@ export function createThreadCommitService(dependencies: {
         await rm(messageFile, { force: true })
       }
       if (!committed.ok)
-        return { ok: false, error: `Commit failed: ${gitError(committed, 'git commit failed.')}` }
+        return {
+          ok: false,
+          error: formatGitFailure('Commit failed', committed, 'git commit failed.')
+        }
 
       if (!repository.autoPushAfterCommit)
         return { ok: true, committed: true, pushed: false, message }
@@ -236,7 +245,7 @@ export function createThreadCommitService(dependencies: {
           committed: true,
           pushed: false,
           message,
-          error: `Committed, but push failed: ${gitError(pushed, 'git push failed.')}`
+          error: formatGitFailure('Committed, but push failed', pushed, 'git push failed.')
         }
       return { ok: true, committed: true, pushed: true, message }
     } finally {
@@ -264,7 +273,7 @@ export function createThreadCommitService(dependencies: {
         return {
           ok: false,
           pushed: false,
-          error: `Push failed: ${gitError(pushed, 'git push failed.')}`
+          error: formatGitFailure('Push failed', pushed, 'git push failed.')
         }
       return { ok: true, pushed: true }
     } finally {

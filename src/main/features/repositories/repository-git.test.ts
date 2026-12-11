@@ -23,11 +23,11 @@ function createUnbornRepo(branchName: string): string {
 
 afterEach(() => {
   for (const directory of tempDirs.splice(0)) {
-    rmSync(directory, { recursive: true, force: true })
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
   }
 })
 
-describe('repository git helpers', () => {
+describe('repository git helpers', { timeout: 30_000 }, () => {
   it('reads the unborn branch name from a newly initialized repository', async () => {
     const repo = createUnbornRepo('master')
 
@@ -44,10 +44,10 @@ describe('repository git helpers', () => {
   })
 
   it('uses the remote primary branch as a base when no local primary exists', () => {
-    const source = createUnbornRepo('main')
-    writeFileSync(join(source, 'README.md'), 'test')
-    runGit(source, ['add', 'README.md'])
-    runGit(source, [
+    const repo = createUnbornRepo('main')
+    writeFileSync(join(repo, 'README.md'), 'test')
+    runGit(repo, ['add', 'README.md'])
+    runGit(repo, [
       '-c',
       'user.name=Test',
       '-c',
@@ -56,18 +56,9 @@ describe('repository git helpers', () => {
       '-m',
       'init'
     ])
-
-    const bare = mkdtempSync(join(tmpdir(), 'taskmaster-repository-git-bare-'))
-    tempDirs.push(bare)
-    runGit(source, ['clone', '--bare', source, bare])
-
-    const repo = mkdtempSync(join(tmpdir(), 'taskmaster-repository-git-clone-'))
-    tempDirs.push(repo)
-    runGit(source, ['clone', bare, repo])
+    runGit(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
     runGit(repo, ['checkout', '-b', 'feature/current'])
     runGit(repo, ['branch', '-D', 'main'])
-    runGit(repo, ['update-ref', '-d', 'refs/remotes/origin/HEAD'])
-    runGit(repo, ['fetch', 'origin', 'main:refs/remotes/origin/main'])
 
     expect(getCurrentBranchName(repo)).toBe('feature/current')
     expect(getPrimaryBranch(repo)).toBe('main')

@@ -13,6 +13,8 @@ const MIN_LABEL_WEIGHT = 0.12
 const READING_LINE = 0.3
 /** Only the newest prompts get a bar, so each stays large enough to aim at. */
 export const MAX_RAIL_PROMPTS = 15
+/** Jumps farther than this (~1s of native smooth scroll) land directly instead of scrolling. */
+export const MAX_SMOOTH_SCROLL_PX = 2000
 
 interface Magnification {
   nearest: number
@@ -159,20 +161,27 @@ const PromptRail = memo(function PromptRail({
   const jump = (index: number): void => {
     const container = scrollRef.current
     const targetId = prompts[index]?.id
+    if (!container || !targetId) return
     let element = promptElements().get(targetId)
     if (!element && onRevealHistory) {
+      onNavigate?.()
       onRevealHistory(targetId)
       element = promptElements().get(targetId)
+      if (!element) return
+    } else if (element) {
+      onNavigate?.()
+    } else {
+      return
     }
-    if (!container || !element) return
-    onNavigate?.()
     const offset = element.getBoundingClientRect().top - container.getBoundingClientRect().top
     const top = Math.max(0, offset + container.scrollTop - 16)
-    const reachable = Math.min(top, container.scrollHeight - container.clientHeight)
+    const reachable = Math.max(0, Math.min(top, container.scrollHeight - container.clientHeight))
+    const distance = Math.abs(reachable - container.scrollTop)
+    const smooth = !reducedMotion() && distance <= MAX_SMOOTH_SCROLL_PX
     // Without any scrolling to do, no scrollend arrives to settle the pin.
-    pinned.current = { index, settled: Math.abs(reachable - container.scrollTop) < 1 }
+    pinned.current = { index, settled: distance < 1 }
     setActive(index)
-    container.scrollTo({ top, behavior: reducedMotion() ? 'auto' : 'smooth' })
+    container.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' })
   }
 
   const moveFocus = (event: React.KeyboardEvent, index: number): void => {

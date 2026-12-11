@@ -147,6 +147,10 @@ function hasBlockingModal(document: Document): boolean {
   return document.querySelector('[role="dialog"][aria-modal="true"]') !== null
 }
 
+function hasOpenMenu(document: Document): boolean {
+  return document.querySelector('[role="menu"]:not([data-state="closed"])') !== null
+}
+
 function getTerminalHelperTextarea(container: HTMLElement): HTMLTextAreaElement | null {
   const helper = container.querySelector('.xterm-helper-textarea')
   return helper instanceof HTMLTextAreaElement ? helper : null
@@ -369,6 +373,7 @@ const ThreadTerminal = forwardRef<ThreadTerminalHandle, ThreadTerminalProps>(
         const activeElement = document.activeElement as HTMLElement | null
         if (
           !hasBlockingModal(document) &&
+          !hasOpenMenu(document) &&
           !isTextEntryElement(activeElement) &&
           activeElement !== getTerminalHelperTextarea(container)
         ) {
@@ -414,7 +419,7 @@ const ThreadTerminal = forwardRef<ThreadTerminalHandle, ThreadTerminalProps>(
       const handleWindowFocus = (): void => {
         if (!visibleRef.current || !terminalIdRef.current) return
         const document = container.ownerDocument
-        if (hasBlockingModal(document)) return
+        if (hasBlockingModal(document) || hasOpenMenu(document)) return
         if (isTextEntryElement(document.activeElement as HTMLElement | null)) return
         term.focus()
       }

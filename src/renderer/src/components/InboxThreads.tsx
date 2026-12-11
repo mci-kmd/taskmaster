@@ -153,9 +153,12 @@ export default function InboxThreads({
   // A right-clicked thread's menu, opened where the pointer is. It keeps only the thread's id
   // and reads the thread afresh, so its items follow the thread (e.g. a finished conversion),
   // and it closes when the thread leaves the list.
-  const [contextMenu, setContextMenu] = useState<{ threadId: string; x: number; y: number } | null>(
-    null
-  )
+  const [contextMenu, setContextMenu] = useState<{
+    threadId: string
+    x: number
+    y: number
+    origin: HTMLElement
+  } | null>(null)
   const contextThread = contextMenu
     ? [...active, ...snoozed, ...settled].find((entry) => entry.thread.id === contextMenu.threadId)
         ?.thread
@@ -225,7 +228,12 @@ export default function InboxThreads({
             data-working={status === 'working' || undefined}
             onContextMenu={(event) => {
               event.preventDefault()
-              setContextMenu({ threadId: thread.id, x: event.clientX, y: event.clientY })
+              setContextMenu({
+                threadId: thread.id,
+                x: event.clientX,
+                y: event.clientY,
+                origin: event.currentTarget
+              })
             }}
           >
             {suspended ? (

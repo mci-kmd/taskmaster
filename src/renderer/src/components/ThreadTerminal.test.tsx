@@ -190,3 +190,36 @@ it('preserves shell text paste and selection copy shortcuts', async () => {
   expect(mocks.keyHandler?.(keyboard('c'))).toBe(false)
   expect(writeText).toHaveBeenCalledWith('selected text')
 })
+
+it('does not steal focus on output while a menu is open', async () => {
+  const ref = createRef<ThreadTerminalHandle>()
+  render(
+    <>
+      <ThreadTerminal
+        launchKey={0}
+        onRefresh={async () => {}}
+        onStateChange={vi.fn()}
+        ref={ref}
+        settings={{} as AppSettingsSnapshot}
+        thread={thread}
+        visible
+      />
+      <div role="menu" data-state="open">
+        <button role="menuitem" type="button">
+          Edit
+        </button>
+      </div>
+    </>
+  )
+  await act(async () => {
+    await ref.current!.start()
+  })
+  mocks.focus.mockClear()
+
+  const output = mocks.onData.mock.calls[0][0] as (payload: {
+    terminalId: string
+    data: string
+  }) => void
+  act(() => output({ terminalId: 'terminal-1', data: 'streaming output' }))
+  expect(mocks.focus).not.toHaveBeenCalled()
+})

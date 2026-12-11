@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto'
 import { basename } from 'path'
 import { app, BrowserWindow, dialog, nativeImage, shell } from 'electron'
 import type {
+  CopilotAsideContext,
   CopilotAttachment,
   CopilotCancelQueuedInput,
   CopilotForkThreadInput,
@@ -2039,6 +2040,44 @@ export function createCopilotSessionService(dependencies: {
     return result.sessionId
   }
 
+  /** Summarizes the inherited thread history up to `baseEventId` for an aside's starting anchor. */
+  const buildAsideContext = (
+    history: SessionEvent[],
+    baseEventId: string | null
+  ): CopilotAsideContext | null => {
+    if (!baseEventId) return null
+    const baseIndex = history.findIndex((event) => event.id === baseEventId)
+    if (baseIndex < 0) return null
+    const messages = new Map<string, CopilotAsideContext['lastMessage']>()
+    for (const event of history.slice(0, baseIndex + 1)) {
+      if (event.agentId) continue
+      const item = timelineItemFromEvent(event)
+      if (!item || (item.type !== 'assistant' && item.type !== 'user')) continue
+      if (!item.content.trim()) continue
+      messages.set(item.id, {
+        id: item.id,
+        role: item.type,
+        content: item.content,
+        timestamp: item.timestamp,
+        ...(item.type === 'assistant' && item.model ? { model: item.model } : {})
+      })
+    }
+    const ordered = [...messages.values()]
+    if (ordered.length === 0) return null
+    let chosenIndex = -1
+    for (let index = ordered.length - 1; index >= 0; index--) {
+      if (ordered[index].role === 'assistant') {
+        chosenIndex = index
+        break
+      }
+    }
+    if (chosenIndex < 0) chosenIndex = ordered.length - 1
+    return {
+      earlierMessageCount: chosenIndex,
+      lastMessage: ordered[chosenIndex]
+    }
+  }
+
   /** The timeline of a session's history, leaving out events up to and including `baseEventId`. */
   const buildTimeline = (
     history: SessionEvent[],
@@ -2234,6 +2273,9 @@ export function createCopilotSessionService(dependencies: {
         dependencies.setAside?.(parentThreadId, aside)
       }
       const timeline = buildTimeline(history, session.sessionId, aside?.baseEventId ?? null)
+      const asideContext = parentThreadId
+        ? buildAsideContext(history, aside?.baseEventId ?? null)
+        : undefined
       placeholder.timelineIndex = rebuildTimelineIndex(timeline)
       const latestCompaction = history.findLast(
         (event): event is Extract<SessionEvent, { type: 'session.compaction_complete' }> =>
@@ -2274,7 +2316,8 @@ export function createCopilotSessionService(dependencies: {
         contextTokenLimit: initialTokenLimit,
         cacheExpiresAt: effectiveCacheExpiresAt(placeholder, hydratedModel),
         compacting: false,
-        timeline
+        timeline,
+        ...(parentThreadId ? { asideContext: asideContext ?? null } : {})
       }
       await refreshContextMetrics(placeholder, {
         modelId: hydratedModel,

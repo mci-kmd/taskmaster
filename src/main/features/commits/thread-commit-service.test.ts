@@ -1,8 +1,8 @@
 import { execFileSync } from 'child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi, type Mock } from 'vitest'
 import type { PersistedRepository, ThreadCommitPhase } from '../../../shared/app-types'
 import { tryGitAsync } from '../../backends/git-client'
 import {
@@ -12,8 +12,29 @@ import {
 } from './thread-commit-service'
 
 const directories: string[] = []
+let templateRepository: string
+
+beforeAll(() => {
+  templateRepository = mkdtempSync(join(tmpdir(), 'taskmaster-commit-template-'))
+  git(templateRepository, 'init', '-q', '-b', 'main')
+  git(templateRepository, 'config', 'user.email', 'test@example.com')
+  git(templateRepository, 'config', 'user.name', 'Test')
+  git(templateRepository, 'config', 'commit.gpgsign', 'false')
+  // Keep the user's global hooks out of the test repository.
+  git(templateRepository, 'config', 'core.hooksPath', '.git/hooks')
+  writeFileSync(join(templateRepository, 'readme.md'), 'hello\n')
+  git(templateRepository, 'add', '-A')
+  git(templateRepository, 'commit', '-q', '-m', 'Initial commit')
+})
+
 afterEach(() => {
-  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
+})
+
+afterAll(() => {
+  if (templateRepository)
+    rmSync(templateRepository, { recursive: true, force: true, maxRetries: 3 })
 })
 
 function git(cwd: string, ...args: string[]): string {
@@ -35,15 +56,7 @@ function tempDirectory(): string {
 
 function createRepository(): string {
   const cwd = tempDirectory()
-  git(cwd, 'init', '-q', '-b', 'main')
-  git(cwd, 'config', 'user.email', 'test@example.com')
-  git(cwd, 'config', 'user.name', 'Test')
-  git(cwd, 'config', 'commit.gpgsign', 'false')
-  // Keep the user's global hooks out of the test repository.
-  git(cwd, 'config', 'core.hooksPath', '.git/hooks')
-  writeFileSync(join(cwd, 'readme.md'), 'hello\n')
-  git(cwd, 'add', '-A')
-  git(cwd, 'commit', '-q', '-m', 'Initial commit')
+  cpSync(templateRepository, cwd, { recursive: true })
   return cwd
 }
 
@@ -91,7 +104,7 @@ function setup(
   return { service, phases, generateCommitMessage, onFinished }
 }
 
-describe('thread commit service', () => {
+describe('thread commit service', { timeout: 30_000 }, () => {
   it('stages everything and commits with the generated message', async () => {
     const cwd = createRepository()
     writeFileSync(join(cwd, 'readme.md'), 'hello world\n')
@@ -165,6 +178,23 @@ describe('thread commit service', () => {
     expect(result.error).toMatch(/^Commit failed: .*lint failed/s)
     expect(git(cwd, 'diff', '--cached', '--name-only')).toBe('readme.md')
     expect(git(cwd, 'log', '-1', '--format=%s')).toBe('Initial commit')
+  })
+
+  it('strips ANSI escape sequences and separates multi-line hook output', async () => {
+    const cwd = createRepository()
+    const hook = join(cwd, '.git', 'hooks', 'pre-commit')
+    writeFileSync(
+      hook,
+      '#!/bin/sh\nprintf "\\033[31mFAIL\\033[39m src/a.test.ts\\r\\n\\033[2mTimed out\\033[22m\\r\\n" >&2\nexit 1\n',
+      { mode: 0o755 }
+    )
+    writeFileSync(join(cwd, 'readme.md'), 'changed\n')
+    const { service } = setup(cwd)
+
+    const result = await service.commitThreadChanges('thread')
+
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('Commit failed:\nFAIL src/a.test.ts\nTimed out')
   })
 
   it('refuses while a session in the checkout works or nothing changed', async () => {

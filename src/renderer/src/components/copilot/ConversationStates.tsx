@@ -46,6 +46,31 @@ export function EmptyConversation({
   )
 }
 
+/** Compact prompt starter shown below the inherited thread excerpt before the first aside message. */
+export function AsideContextStarter({
+  onSuggest
+}: {
+  onSuggest: (prompt: string) => void
+}): React.JSX.Element {
+  return (
+    <div className="tm-aside-starter">
+      <p>Nothing you ask here reaches the thread.</p>
+      <div className="tm-aside-starter-actions">
+        {ASIDE_SUGGESTIONS.map((suggestion) => (
+          <Button
+            key={suggestion}
+            size="sm"
+            variant="secondary"
+            onClick={() => onSuggest(suggestion)}
+          >
+            {suggestion}
+          </Button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function useElapsed(since: string | null | undefined): number | null {
   const start = since ? Date.parse(since) : NaN
   const [now, setNow] = useState(() => Date.now())

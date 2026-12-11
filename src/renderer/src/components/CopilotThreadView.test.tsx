@@ -747,6 +747,36 @@ describe('Copilot session composer', () => {
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Aside' })).toBeNull())
   })
 
+  it('shows inherited thread context above the aside seam when the thread has history', async () => {
+    const a = thread()
+    const asideContext = {
+      earlierMessageCount: 5,
+      lastMessage: {
+        id: 'assistant:a5',
+        role: 'assistant' as const,
+        content: 'Latest summary from the main thread.',
+        timestamp: '',
+        model: 'gemini-4-neon'
+      }
+    }
+    mock.getSession.mockImplementation(async (id) =>
+      id === `aside:${a.id}` ? snapshot(id, { asideContext }) : snapshot(id)
+    )
+    render(<CopilotThreadView thread={a} onSessionChange={vi.fn()} />)
+    await ready()
+    fireEvent.click(screen.getByRole('button', { name: 'Open aside' }))
+    const aside = await screen.findByRole('complementary', { name: 'Aside' })
+    const anchor = await within(aside).findByRole('region', { name: 'Inherited thread context' })
+    expect(within(anchor).getByText('5 earlier messages in context')).toBeTruthy()
+    expect(within(anchor).getByText('Latest reply · gemini-4-neon')).toBeTruthy()
+    expect(within(anchor).getByText('Latest summary from the main thread.')).toBeTruthy()
+    expect(within(aside).getByRole('separator', { name: 'Aside starts here' })).toBeTruthy()
+    expect(within(aside).queryByText('Ask about this thread')).toBeNull()
+    expect(
+      within(aside).getByRole('button', { name: 'Summarize the progress so far' })
+    ).toBeTruthy()
+  })
+
   it('lists prompts in a rail in the thread but not in its aside', async () => {
     mock.getSession.mockImplementation(async (id) =>
       snapshot(id, {
@@ -909,6 +939,152 @@ describe('Copilot session composer', () => {
       })
     )
     expect(conversation.scrollTop).toBe(680)
+  })
+
+  it('navigates to an older pinned message when scrolled to the bottom of a long thread', async () => {
+    const timeline = Array.from({ length: 100 }, (_, index) => ({
+      id: `m${index}`,
+      type: 'assistant' as const,
+      content: `Answer ${index}`,
+      timestamp: ''
+    }))
+    const a = { ...thread(), pinnedMessageIds: ['m5', 'm99'] } as ThreadSnapshot
+    mock.getSession.mockResolvedValue(snapshot(a.id, { timeline }))
+    render(<CopilotThreadView thread={a} onSessionChange={vi.fn()} />)
+    await ready()
+
+    const conversation = screen.getByRole('region', { name: 'Conversation' })
+    Object.defineProperties(conversation, {
+      scrollHeight: {
+        get: () => conversation.querySelectorAll('article').length * 100,
+        configurable: true
+      },
+      clientHeight: { value: 400, configurable: true }
+    })
+    conversation.scrollTop = conversation.scrollHeight - conversation.clientHeight
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this === conversation) {
+          return {
+            top: 0,
+            bottom: 400,
+            height: 400,
+            left: 0,
+            right: 0,
+            width: 0,
+            x: 0,
+            y: 0
+          } as DOMRect
+        }
+        const id = this.getAttribute('data-message-id')
+        if (id) {
+          const index = [...conversation.querySelectorAll('article')].indexOf(this)
+          const top = index * 100 - conversation.scrollTop
+          return {
+            top,
+            bottom: top + 100,
+            height: 100,
+            left: 0,
+            right: 0,
+            width: 0,
+            x: 0,
+            y: top
+          } as DOMRect
+        }
+        return { top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0, x: 0, y: 0 } as DOMRect
+      })
+    try {
+      const scrollTo = vi.fn((options?: ScrollToOptions | number) => {
+        if (typeof options === 'object' && typeof options.top === 'number') {
+          conversation.scrollTop = options.top
+        }
+      })
+      conversation.scrollTo = scrollTo as typeof conversation.scrollTo
+
+      // m5 is initially unmounted while following at the bottom.
+      expect(screen.queryByText('Answer 5')).toBeNull()
+      const pinNav = screen.getByRole('navigation', { name: 'Pinned messages' })
+      fireEvent.click(within(pinNav).getByRole('button', { name: /^Pinned message 1 of 2/ }))
+
+      expect(screen.queryByText('Answer 5')).not.toBeNull()
+      expect(scrollTo).toHaveBeenCalledWith({ top: 484, behavior: 'auto' })
+
+      // Further streaming must not yank scroll back to the bottom after navigating to the pin.
+      const landed = conversation.scrollTop
+      act(() =>
+        itemsListener({
+          threadId: a.id,
+          sessionId: 'session',
+          items: [
+            {
+              id: 'm100',
+              type: 'assistant',
+              content: 'New streamed answer',
+              timestamp: '',
+              streaming: true
+            }
+          ]
+        })
+      )
+      expect(conversation.scrollTop).toBe(landed)
+    } finally {
+      rectSpy.mockRestore()
+    }
+  })
+
+  it('does not re-engage auto-follow on sub-pixel upward scroll frames from the bottom', async () => {
+    const a = { ...thread(), pinnedMessageIds: ['m1', 'm2'] } as ThreadSnapshot
+    mock.getSession.mockResolvedValue(
+      snapshot(a.id, {
+        timeline: [
+          { id: 'm1', type: 'assistant', content: 'Earlier pinned', timestamp: '' },
+          { id: 'm2', type: 'assistant', content: 'Latest pinned', timestamp: '' }
+        ]
+      })
+    )
+    render(<CopilotThreadView thread={a} onSessionChange={vi.fn()} />)
+    await ready()
+
+    const conversation = screen.getByRole('region', { name: 'Conversation' })
+    Object.defineProperties(conversation, {
+      scrollHeight: { value: 1200, configurable: true },
+      clientHeight: { value: 400, configurable: true }
+    })
+    conversation.scrollTop = 800
+    conversation.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 400, height: 400, left: 0, right: 0, width: 0, x: 0, y: 0 }) as DOMRect
+    conversation.querySelector<HTMLElement>('[data-message-id="m1"]')!.getBoundingClientRect = () =>
+      ({
+        top: -600,
+        bottom: -500,
+        height: 100,
+        left: 0,
+        right: 0,
+        width: 0,
+        x: 0,
+        y: -600
+      }) as DOMRect
+    conversation.scrollTo = vi.fn() as typeof conversation.scrollTo
+
+    const pinNav = screen.getByRole('navigation', { name: 'Pinned messages' })
+    fireEvent.click(within(pinNav).getByRole('button', { name: /^Pinned message 1 of 2/ }))
+    expect(conversation.scrollTo).toHaveBeenCalledWith({ top: 184, behavior: 'smooth' })
+
+    // Simulate the first ease-in smooth-scroll frame moving up by less than 1px while still within 8px of the bottom.
+    conversation.scrollTop = 799.5
+    fireEvent.scroll(conversation)
+
+    act(() =>
+      itemsListener({
+        threadId: a.id,
+        sessionId: 'session',
+        items: [
+          { id: 'm3', type: 'assistant', content: 'Streamed', timestamp: '', streaming: true }
+        ]
+      })
+    )
+    expect(conversation.scrollTop).toBe(799.5)
   })
 })
 
@@ -1906,6 +2082,34 @@ describe('AI commit button', () => {
     expect(event.defaultPrevented).toBe(true)
     expect(appState.commitThreadChanges).toHaveBeenCalledWith(t.id)
     expect(await screen.findByText('Committed, but push failed: rejected')).toBeTruthy()
+  })
+
+  it('keeps commit errors visible when attaching files and lets the user copy them', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    })
+    const commitError = 'Commit failed:\nFAIL src/a.test.ts\nTimed out'
+    appState.getBranchStatus.mockResolvedValue(dirty)
+    appState.commitThreadChanges.mockResolvedValue({ ok: false, error: commitError })
+    const t = thread()
+    render(<CopilotThreadView thread={t} onSessionChange={vi.fn()} />)
+    await ready()
+    await waitFor(() => expect(commitButton()).not.toBeNull())
+
+    fireEvent.click(commitButton()!)
+    const alert = await screen.findByRole('alert')
+    expect(alert.hasAttribute('data-multiline')).toBe(true)
+    expect(alert.querySelector('.tm-session-error-message')?.textContent).toBe(commitError)
+
+    const image = new File(['png'], 'image.png', { type: 'image/png' })
+    fireEvent.paste(input(), { clipboardData: { files: [image] } })
+    await screen.findByRole('button', { name: 'Remove image.png' })
+    expect(screen.getByRole('alert').textContent).toContain('FAIL src/a.test.ts')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy error' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(commitError))
   })
 
   it('leaves Ctrl+S alone while the view is fading out', async () => {

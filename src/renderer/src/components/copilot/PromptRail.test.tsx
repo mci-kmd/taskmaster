@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import PromptRail from './PromptRail'
+import PromptRail, { MAX_SMOOTH_SCROLL_PX } from './PromptRail'
 import { messagePreview, promptPreview, type RailPrompt } from './prompt-rail'
 
 afterEach(cleanup)
@@ -193,6 +193,32 @@ it('scrolls the timeline to a prompt when its bar is clicked', () => {
   layOut(400)
   fireEvent.scroll(timeline)
   expect(current()).toBe('Prompt 2 of 4')
+})
+
+it('jumps directly instead of smooth scrolling when the target is far away', () => {
+  render(<Harness items={prompts} />)
+  const timeline = screen.getByTestId('timeline')
+  Object.defineProperties(timeline, {
+    scrollTop: { value: 6000, configurable: true },
+    scrollHeight: { value: 6300, configurable: true },
+    clientHeight: { value: 300, configurable: true }
+  })
+  timeline.getBoundingClientRect = () => rect(0, 300)
+  const articles = timeline.querySelectorAll<HTMLElement>('[data-prompt-id]')
+  // Prompt 1 is farther than MAX_SMOOTH_SCROLL_PX away; prompt 3 is within the smooth limit.
+  articles[0].getBoundingClientRect = () => rect(400 - 6000, 100)
+  articles[2].getBoundingClientRect = () => rect(6000 - MAX_SMOOTH_SCROLL_PX + 100 - 6000, 100)
+  const scrollTo = vi.fn()
+  timeline.scrollTo = scrollTo as typeof timeline.scrollTo
+
+  fireEvent.click(screen.getByRole('button', { name: /^Prompt 1 of 4/ }))
+  expect(scrollTo).toHaveBeenLastCalledWith({ top: 384, behavior: 'auto' })
+
+  fireEvent.click(screen.getByRole('button', { name: /^Prompt 3 of 4/ }))
+  expect(scrollTo).toHaveBeenLastCalledWith({
+    top: 6000 - MAX_SMOOTH_SCROLL_PX + 100 - 16,
+    behavior: 'smooth'
+  })
 })
 
 it('jumps without animation when reduced motion is preferred', () => {

@@ -2390,9 +2390,38 @@ describe('resetting and forking conversations', () => {
     expect(harness.fork).toHaveBeenCalledWith({ sessionId: 'session-id' })
     expect(aside).toMatchObject({ sessionId: 'session-id', baseEventId: 'e6' })
     expect(result.snapshot?.timeline).toEqual([])
+    expect(result.snapshot?.asideContext).toMatchObject({
+      earlierMessageCount: 3,
+      lastMessage: { id: 'assistant:a2', role: 'assistant', content: 'Second answer' }
+    })
     expect(result.snapshot?.title).toBeNull()
     expect(onSessionStarted).toHaveBeenCalledTimes(1)
     expect(harness.config?.tools).toBeUndefined()
+  })
+
+  it('derives asideContext skipping empty assistant or subagent messages and falls back to user message', async () => {
+    harness.getEvents.mockResolvedValue([
+      event('user.message', { content: 'Prompt' }, { id: 'u1' }),
+      event('assistant.message', { messageId: 'a1', content: '   ' }, { id: 'e2' }),
+      event(
+        'assistant.message',
+        { messageId: 'sub', content: 'Subagent reply' },
+        { id: 'e3', agentId: 'worker-1' }
+      )
+    ])
+    let aside: PersistedThread['aside'] = undefined
+    const service = setup(true, {
+      getAside: () => aside ?? null,
+      setAside: (_threadId, value) => {
+        aside = value ?? undefined
+      }
+    })
+    await service.start('thread')
+    const result = await service.start('aside:thread')
+    expect(result.snapshot?.asideContext).toMatchObject({
+      earlierMessageCount: 0,
+      lastMessage: { id: 'user:u1', role: 'user', content: 'Prompt' }
+    })
   })
 })
 

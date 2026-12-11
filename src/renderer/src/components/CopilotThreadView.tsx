@@ -42,7 +42,10 @@ import SendButton from './copilot/SendButton'
 import CommitButton, { type CommitButtonAction } from './copilot/CommitButton'
 import PendingMessages from './copilot/PendingMessages'
 import AttachmentChips from './copilot/AttachmentChips'
+import { CopyButton } from './copilot/SessionMarkdown'
+import AsideContextAnchor from './copilot/AsideContextAnchor'
 import {
+  AsideContextStarter,
   EmptyConversation,
   RunningSubagents,
   WatchingIndicator,
@@ -478,7 +481,7 @@ function SessionView({
     async (
       name: string,
       operation: () => Promise<void>,
-      options?: { allowDuringCommit?: boolean }
+      options?: { allowDuringCommit?: boolean; preserveError?: boolean }
     ): Promise<void> => {
       if (
         busyRef.current ||
@@ -488,8 +491,10 @@ function SessionView({
         return
       busyRef.current = true
       setBusy(name)
-      setError(null)
-      if (!isAside) clearCommitError(thread.id)
+      if (!options?.preserveError) {
+        setError(null)
+        if (!isAside) clearCommitError(thread.id)
+      }
       try {
         await operation()
       } catch (cause) {
@@ -599,13 +604,6 @@ function SessionView({
   if (historyLoaded && !hasTimeline && startedEmptyThread !== sessionKey)
     setStartedEmptyThread(sessionKey)
   const startedEmpty = startedEmptyThread === sessionKey
-  // The prompt/pin rail can jump to an item the windowed history hasn't mounted yet.
-  const [revealRequest, setRevealRequest] = useState<TimelineRevealRequest | null>(null)
-  const revealNonce = useRef(0)
-  const revealHistory = useCallback((targetId?: string) => {
-    const nonce = ++revealNonce.current
-    flushSync(() => setRevealRequest({ id: targetId ?? null, nonce }))
-  }, [])
   const emptyState = usePresence(Boolean(session && session.phase !== 'connecting') && !hasTimeline)
   const mcpNotices = usePresenceList(
     session?.mcpServersNeedingAuth ?? NONE,
@@ -686,6 +684,8 @@ function SessionView({
   const stopFollowing = useCallback(() => {
     followOutput.current = false
     setFollowing(false)
+    ownScrollTop.current = null
+    if (timelineRef.current) lastScrollTop.current = timelineRef.current.scrollTop
     if (followFrame.current !== null) {
       cancelAnimationFrame(followFrame.current)
       followFrame.current = null
@@ -695,6 +695,35 @@ function SessionView({
     ownScrollTop.current = scrollTop
     lastScrollTop.current = scrollTop
   }, [])
+  // The prompt/pin rail can jump to an item the windowed history hasn't mounted yet.
+  const [revealRequest, setRevealRequest] = useState<TimelineRevealRequest | null>(null)
+  const revealNonce = useRef(0)
+  const revealHistory = useCallback(
+    (targetId?: string) => {
+      const scroller = timelineRef.current
+      const beforeHeight = scroller?.scrollHeight ?? 0
+      const beforeTop = scroller?.scrollTop ?? 0
+      followOutput.current = false
+      ownScrollTop.current = null
+      if (followFrame.current !== null) {
+        cancelAnimationFrame(followFrame.current)
+        followFrame.current = null
+      }
+      const nonce = ++revealNonce.current
+      flushSync(() => {
+        setFollowing(false)
+        setRevealRequest({ id: targetId ?? null, nonce })
+      })
+      if (scroller) {
+        const delta = scroller.scrollHeight - beforeHeight
+        if (delta !== 0) {
+          scroller.scrollTop = Math.max(0, beforeTop + delta)
+          handleTimelineScrollAdjusted(scroller.scrollTop)
+        }
+      }
+    },
+    [handleTimelineScrollAdjusted]
+  )
   const resetToMessage = useCallback(
     (messageId: string) =>
       void run('reset', async () => {
@@ -852,7 +881,7 @@ function SessionView({
       async () => {
         attach(await Promise.all(files.map(fileToAttachment)), replaceSelection)
       },
-      { allowDuringCommit: true }
+      { allowDuringCommit: true, preserveError: true }
     )
   }
   const running = session?.phase === 'running'
@@ -1319,10 +1348,11 @@ function SessionView({
             ownScrollTop.current = null
             const distance = element.scrollHeight - element.scrollTop - element.clientHeight
             const scrolledUp = element.scrollTop < lastScrollTop.current - 1
+            const scrolledDown = element.scrollTop > lastScrollTop.current
             lastScrollTop.current = element.scrollTop
             if (scrolledUp) {
               if (followOutput.current || followFrame.current !== null) stopFollowing()
-            } else if (distance <= 8) {
+            } else if (scrolledDown && distance <= 8) {
               followOutput.current = true
               setFollowing(true)
             } else if (distance >= 64) {
@@ -1332,8 +1362,23 @@ function SessionView({
           }}
         >
           <div className="tm-session-transcript" ref={contentRef}>
+            {isAside && session?.asideContext ? (
+              <AsideContextAnchor context={session.asideContext} />
+            ) : null}
             {/* Fades out over the first message; a thread that opens with history skips it. */}
-            {emptyState.mounted && (!hasTimeline || startedEmpty) ? (
+            {isAside && session?.asideContext ? (
+              <Presence
+                show={Boolean(session && session.phase !== 'connecting') && !hasTimeline}
+                motion="collapse"
+              >
+                <AsideContextStarter
+                  onSuggest={(suggestion) => {
+                    updateDraft((current) => ({ ...current, prompt: suggestion }))
+                    promptRef.current?.focus()
+                  }}
+                />
+              </Presence>
+            ) : emptyState.mounted && (!hasTimeline || startedEmpty) ? (
               <EmptyConversation
                 data-motion="fade"
                 data-state={emptyState.state}
@@ -1436,26 +1481,39 @@ function SessionView({
         </Presence>
         <Presence show={Boolean(localError || session?.error)} motion="collapse">
           <div className="tm-session-slot">
-            <div className="tm-session-error" role="alert">
-              <span>{localError ?? session?.error}</span>
-              <Presence
-                show={Boolean(
-                  localError && localError !== session?.error && localError !== sdk?.updateError
-                )}
-                motion="fade"
-              >
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setError(null)
-                    if (!isAside) clearCommitError(thread.id)
-                  }}
-                  aria-label="Dismiss error"
+            <div
+              className="tm-session-error"
+              data-multiline={(localError ?? session?.error)?.includes('\n') || undefined}
+              role="alert"
+            >
+              <span className="tm-session-error-message">{localError ?? session?.error}</span>
+              <div className="tm-session-error-actions">
+                {localError || session?.error ? (
+                  <CopyButton
+                    text={localError ?? session?.error ?? ''}
+                    label="Copy error"
+                    iconOnly
+                  />
+                ) : null}
+                <Presence
+                  show={Boolean(
+                    localError && localError !== session?.error && localError !== sdk?.updateError
+                  )}
+                  motion="fade"
                 >
-                  Dismiss
-                </Button>
-              </Presence>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setError(null)
+                      if (!isAside) clearCommitError(thread.id)
+                    }}
+                    aria-label="Dismiss error"
+                  >
+                    Dismiss
+                  </Button>
+                </Presence>
+              </div>
             </div>
           </div>
         </Presence>
@@ -1637,7 +1695,7 @@ function SessionView({
                       throw new Error(result.error ?? 'Could not attach files.')
                     if (result.attachments) attach(result.attachments)
                   },
-                  { allowDuringCommit: true }
+                  { allowDuringCommit: true, preserveError: true }
                 )
               }
             >

@@ -197,6 +197,7 @@ const SessionTimeline = memo(function SessionTimeline({
   const [pending, setPending] = useState(() => Math.max(0, rows.length - INITIAL_ROWS))
   const [appliedRevealNonce, setAppliedRevealNonce] = useState<number | null>(null)
   let effectivePending = pending
+  let revealed = false
   if (revealRequest && revealRequest.nonce !== appliedRevealNonce) {
     setAppliedRevealNonce(revealRequest.nonce)
     const targetIndex = revealRequest.id
@@ -206,13 +207,14 @@ const SessionTimeline = memo(function SessionTimeline({
     if (nextPending < effectivePending) {
       effectivePending = nextPending
       setPending(nextPending)
+      revealed = true
     }
   }
 
   const maxPending = Math.max(0, rows.length - INITIAL_ROWS)
   let hidden = showAll ? 0 : Math.min(effectivePending, maxPending)
   // Keep long-running live sessions bounded in the DOM while following the newest output.
-  if (following && !showAll && rows.length - hidden > MAX_FOLLOW_ROWS) {
+  if (following && !revealed && !showAll && rows.length - hidden > MAX_FOLLOW_ROWS) {
     const nextPending = Math.max(0, rows.length - TRIM_KEEP_ROWS)
     const nextStatic = new Set(staticKeys)
     for (let i = hidden; i < nextPending; i++) nextStatic.add(rowKey(rows[i]))

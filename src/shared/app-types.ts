@@ -712,6 +712,19 @@ export type CopilotInteraction = (
   replyMode?: CopilotInteractionReplyMode
 }
 
+/** Latest inherited message from the parent thread shown as the aside's starting anchor. */
+export interface CopilotAsideContext {
+  /** How many earlier visible messages in the thread precede `lastMessage` in context. */
+  earlierMessageCount: number
+  lastMessage: {
+    id: string
+    role: 'assistant' | 'user'
+    content: string
+    timestamp: string
+    model?: string
+  }
+}
+
 export interface CopilotSessionSnapshot {
   threadId: string
   sessionId: string | null
@@ -723,6 +736,8 @@ export interface CopilotSessionSnapshot {
   agentMode: CopilotAgentMode
   models: CopilotModelOption[]
   timeline: CopilotTimelineItem[]
+  /** Where an aside forked from its thread, when the thread had history; null otherwise. */
+  asideContext?: CopilotAsideContext | null
   pendingInteraction: CopilotInteraction | null
   /** Servers needing browser sign-in or manual retry, excluding silent automatic sign-ins. */
   mcpServersNeedingAuth: string[]

@@ -709,6 +709,38 @@ describe('inbox', () => {
     expect(screen.queryByRole('menu')).toBeNull()
   })
 
+  it('stays open when another pane scrolls, and closes when the thread list itself scrolls', () => {
+    const handlers = callbacks()
+    const { container } = render(
+      <div>
+        <InboxThreads
+          repositories={repositories}
+          selectedRepository={repositories[0]}
+          selectedThread={repositories[1].threads[0]}
+          sessions={new Map()}
+          convertingThread={false}
+          closingThread={false}
+          {...handlers}
+        />
+        <div data-testid="conversation-scroller" />
+      </div>
+    )
+    fireEvent.contextMenu(screen.getByText('Newest'))
+    const menu = screen.getByRole('menu', { name: 'Thread actions for Newest' })
+
+    // Agent updates auto-scrolling the active conversation pane must not dismiss the menu.
+    fireEvent.scroll(screen.getByTestId('conversation-scroller'))
+    expect(screen.getByRole('menu', { name: 'Thread actions for Newest' })).toBe(menu)
+
+    // Scrolling inside the menu itself must not dismiss it either.
+    fireEvent.scroll(menu)
+    expect(screen.getByRole('menu', { name: 'Thread actions for Newest' })).toBe(menu)
+
+    // Scrolling the thread list containing the right-clicked card dismisses the menu.
+    fireEvent.scroll(container.querySelector('.tm-inbox-scroll')!)
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
   it('shows done and input states as status pills', () => {
     const handlers = callbacks()
     const session = (copilotStatus: 'done' | 'input') =>
