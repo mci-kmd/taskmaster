@@ -137,12 +137,19 @@ describe('thread commit service', { timeout: 30_000 }, () => {
     const cwd = createRepository()
     writeFileSync(join(cwd, 'readme.md'), 'changed\n')
     let release!: (message: string) => void
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
     const { service } = setup(cwd, {
-      generate: () => new Promise<string>((resolve) => (release = resolve))
+      generate: () =>
+        new Promise<string>((resolve) => {
+          release = resolve
+          markStarted()
+        })
     })
 
     const pending = service.commitThreadChanges('thread')
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    await Promise.race([started, pending])
+    expect(release).toBeTypeOf('function')
     expect(service.getCommitPhases().get('thread')).toBe('generating')
     release('Update readme')
     expect((await pending).ok).toBe(true)
@@ -237,8 +244,14 @@ describe('thread commit service', { timeout: 30_000 }, () => {
     const cwd = createRepository()
     writeFileSync(join(cwd, 'readme.md'), 'changed\n')
     let release!: (message: string) => void
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => (markStarted = resolve))
     const { service } = setup(cwd, {
-      generate: () => new Promise((resolve) => (release = resolve))
+      generate: () =>
+        new Promise<string>((resolve) => {
+          release = resolve
+          markStarted()
+        })
     })
 
     const first = service.commitThreadChanges('thread')
@@ -246,7 +259,8 @@ describe('thread commit service', { timeout: 30_000 }, () => {
       ok: false,
       error: 'A commit is already in progress.'
     })
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+    await Promise.race([started, first])
+    expect(release).toBeTypeOf('function')
     release('Change readme')
     expect((await first).ok).toBe(true)
   })
